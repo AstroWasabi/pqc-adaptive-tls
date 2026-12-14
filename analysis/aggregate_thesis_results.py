@@ -186,9 +186,9 @@ def main():
     with open(out_summary, "w") as fp:
         json.dump(summary, fp, indent=2)
 
-    print("\n" + "═" * 114)
-    print(f"  POOLED THESIS SUMMARY ({res_dir})")
-    print("═" * 114)
+    print("\n" + "═" * 124)
+    print(f"  POOLED THESIS 4-WAY ABLATION SUMMARY ({res_dir})")
+    print("═" * 124)
 
     if base_recs and prec_recs:
         base_map = {(r["cipher_suite"], r["mode"]): r for r in base_recs}
@@ -199,38 +199,40 @@ def main():
                 suites.append(r["cipher_suite"])
 
         print("  [A] Client Crypto Critical Path (Phase A + Phase B, p50 ms)")
-        print(f"  {'Key-Exchange Group':<32} | {'1. Seq':<10} | {'2. Par-NoPre':<12} | {'3. Par+Pre':<11} | {'Adaptive+Pre':<12} | {'Par+Pre vs Seq'}")
-        print("  " + "-" * 110)
+        print(f"  {'Key-Exchange Group':<32} | {'1. Base Seq':<11} | {'2. Par (NoPre)':<14} | {'3. Seq + Pre':<12} | {'4. Par + Pre':<12} | {'Par+Pre vs Base Seq'}")
+        print("  " + "-" * 120)
         for s in suites:
             b_seq = base_map.get((s, "Strict_Sequential"))
             b_par = base_map.get((s, "Strict_Parallel"))
+            p_seq = prec_map.get((s, "Strict_Sequential"))
             p_par = prec_map.get((s, "Strict_Parallel"))
-            p_ada = prec_map.get((s, "Adaptive_Switch"))
-            if b_seq and b_par and p_par:
+            if b_seq and b_par and p_seq and p_par:
                 c1 = b_seq["ch_prep_p50_ms"] + b_seq["post_sh_p50_ms"]
                 c2 = b_par["ch_prep_p50_ms"] + b_par["post_sh_p50_ms"]
-                c3 = p_par["ch_prep_p50_ms"] + p_par["post_sh_p50_ms"]
-                c4 = (p_ada["ch_prep_p50_ms"] + p_ada["post_sh_p50_ms"]) if p_ada else c3
-                diff = c1 - c3
+                c3 = p_seq["ch_prep_p50_ms"] + p_seq["post_sh_p50_ms"]
+                c4 = p_par["ch_prep_p50_ms"] + p_par["post_sh_p50_ms"]
+                diff = c1 - c4
                 pct = (diff / c1 * 100.0) if c1 > 0 else 0.0
-                print(f"  {s:<32} | {c1:>7.3f} ms | {c2:>9.3f} ms | {c3:>8.3f} ms | {c4:>9.3f} ms | -{diff:.3f} ms ({pct:.1f}%)")
+                print(f"  {s:<32} | {c1:>8.3f} ms | {c2:>11.3f} ms | {c3:>9.3f} ms | {c4:>9.3f} ms | {diff:+.3f} ms ({pct:+.1f}%)")
 
         print("\n  [B] End-to-End Total Latency (With Wire, p50 ± 95% Batch CI ms)")
-        print(f"  {'Key-Exchange Group':<32} | {'1. Seq':<10} | {'2. Par-NoPre':<12} | {'3. Par+Pre':<11} | {'Batch ±95%CI':<12} | {'Par+Pre vs Seq'}")
-        print("  " + "-" * 110)
+        print(f"  {'Key-Exchange Group':<32} | {'1. Base Seq':<11} | {'2. Par (NoPre)':<14} | {'3. Seq + Pre':<12} | {'4. Par + Pre':<12} | {'4. ±95%CI':<10} | {'Par+Pre vs Base Seq'}")
+        print("  " + "-" * 120)
         for s in suites:
             b_seq = base_map.get((s, "Strict_Sequential"))
             b_par = base_map.get((s, "Strict_Parallel"))
+            p_seq = prec_map.get((s, "Strict_Sequential"))
             p_par = prec_map.get((s, "Strict_Parallel"))
-            if b_seq and b_par and p_par:
+            if b_seq and b_par and p_seq and p_par:
                 t1 = b_seq["total_p50_ms"]
                 t2 = b_par["total_p50_ms"]
-                t3 = p_par["total_p50_ms"]
+                t3 = p_seq["total_p50_ms"]
+                t4 = p_par["total_p50_ms"]
                 ci = p_par["batch_p50_ci95_ms"]
-                diff = t1 - t3
+                diff = t1 - t4
                 pct = (diff / t1 * 100.0) if t1 > 0 else 0.0
-                print(f"  {s:<32} | {t1:>7.3f} ms | {t2:>9.3f} ms | {t3:>8.3f} ms | ±{ci:>8.3f} ms | -{diff:.3f} ms ({pct:.1f}%)")
-        print("═" * 114)
+                print(f"  {s:<32} | {t1:>8.3f} ms | {t2:>11.3f} ms | {t3:>9.3f} ms | {t4:>9.3f} ms | ±{ci:>7.3f} | {diff:+.3f} ms ({pct:+.1f}%)")
+        print("═" * 124)
 
     print(f"[✔] Saved pooled JSONs -> {out_summary}")
     print(f"                       -> {os.path.join(res_dir, 'e2e_results_baseline.json')}")
