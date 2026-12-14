@@ -76,10 +76,10 @@ def generate_plot(rows, out_dir):
         r["cipher_suite"].replace("Hybrid: ", "").replace(" + ", " +\n")
         for r in rows
     ]
-    x = np.arange(len(labels))
+    x = np.arange(len(labels)) * 1.15
     width = 0.25
 
-    fig, axes = plt.subplots(1, 2, figsize=(14.5, 5.5), dpi=150)
+    fig, axes = plt.subplots(1, 2, figsize=(15.0, 5.8), dpi=300)
 
     panels = [
         (
@@ -107,7 +107,7 @@ def generate_plot(rows, out_dir):
                     color="#2b8a3e", edgecolor="#2c3e50", linewidth=0.8)
 
         max_val = max(v_seq + v_par + v_pre) if rows else 1.0
-        ax.set_ylim(0, max_val * 1.18)
+        ax.set_ylim(0, max_val * 1.26)
 
         for bars in (b1, b2, b3):
             for bar in bars:
@@ -115,11 +115,12 @@ def generate_plot(rows, out_dir):
                 ax.annotate(
                     f"{h:.2f}",
                     xy=(bar.get_x() + bar.get_width() / 2, h),
-                    xytext=(0, 3),
+                    xytext=(0, 4),
                     textcoords="offset points",
                     ha="center",
                     va="bottom",
-                    fontsize=7.5,
+                    rotation=90,
+                    fontsize=8.0,
                     fontweight="bold",
                 )
 
@@ -136,9 +137,10 @@ def generate_plot(rows, out_dir):
         fontweight="bold",
         y=1.01,
     )
-    plt.tight_layout()
+    plt.tight_layout(w_pad=2.5)
     out_png = os.path.join(out_dir, "fig_3way_seq_par_precomp.png")
     plt.savefig(out_png, dpi=300, bbox_inches="tight")
+    plt.close(fig)
     print(f"[✔] Saved 3-way comparison plot -> {out_png}")
 
 

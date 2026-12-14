@@ -70,13 +70,58 @@ def extract_metrics(entry):
     }
 
 
+def _draw_4way_panel(ax, rows, labels, series_meta, title, metric_key, decimals, bar_font_size=8.0):
+    import numpy as np
+
+    x = np.arange(len(labels)) * 1.18
+    width = 0.22
+    all_vals = []
+
+    for idx, (s_key, s_label, color) in enumerate(series_meta):
+        vals = [r[s_key][metric_key] for r in rows]
+        all_vals.extend(vals)
+        offsets = x + (idx - 1.5) * width
+        bars = ax.bar(
+            offsets, vals, width, label=s_label,
+            color=color, edgecolor="#2c3e50", linewidth=0.8
+        )
+        for bar in bars:
+            h = bar.get_height()
+            ax.annotate(
+                f"{h:.{decimals}f}",
+                xy=(bar.get_x() + bar.get_width() / 2, h),
+                xytext=(0, 4),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                rotation=90,
+                fontsize=bar_font_size,
+                fontweight="bold",
+                color="#1f2937",
+            )
+
+    max_val = max(all_vals) if all_vals else 1.0
+    ax.set_ylim(0, max_val * 1.26)
+    ax.set_title(title, fontsize=11.5, fontweight="bold", pad=10)
+    ax.set_ylabel("Latency (ms)", fontsize=10, fontweight="bold")
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, fontsize=8.5)
+    ax.grid(axis="y")
+    ax.legend(
+        loc="upper left",
+        fontsize=8.5,
+        frameon=True,
+        facecolor="#ffffff",
+        edgecolor="#cccccc",
+    )
+
+
 def generate_plot(rows, out_dir):
-    """Lazily import matplotlib and render a 2-panel 4-way ablation chart."""
+    """Lazily import matplotlib and render 2-panel + standalone 4-way ablation charts."""
     try:
-        import numpy as np
         import matplotlib.pyplot as plt
     except ImportError as exc:
-        print(f"[!] Cannot generate plot (--plot requested, but matplotlib/numpy unavailable): {exc}")
+        print(f"[!] Cannot generate plot (--plot requested, but matplotlib unavailable): {exc}")
         return
 
     plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial", "Helvetica"]
@@ -90,23 +135,6 @@ def generate_plot(rows, out_dir):
         r["cipher_suite"].replace("Hybrid: ", "").replace(" + ", " +\n")
         for r in rows
     ]
-    x = np.arange(len(labels))
-    width = 0.20
-
-    fig, axes = plt.subplots(1, 2, figsize=(15.5, 5.8), dpi=150)
-
-    panels = [
-        (
-            axes[0],
-            "Client Crypto Critical Path (Phase A + Phase B, p50)",
-            "crypto_p50_ms",
-        ),
-        (
-            axes[1],
-            "End-to-End Total Latency (With Wire, p50)",
-            "total_p50_ms",
-        ),
-    ]
 
     series_meta = [
         ("m1_base_seq", "1. Baseline Seq (No Precompute)", "#e74c3c"),
@@ -115,48 +143,55 @@ def generate_plot(rows, out_dir):
         ("m4_par_pre", "4. Parallel + Precompute", "#27ae60"),
     ]
 
-    for ax, title, metric_key in panels:
-        all_vals = []
-        for idx, (s_key, s_label, color) in enumerate(series_meta):
-            vals = [r[s_key][metric_key] for r in rows]
-            all_vals.extend(vals)
-            offsets = x + (idx - 1.5) * width
-            bars = ax.bar(
-                offsets, vals, width, label=s_label,
-                color=color, edgecolor="#2c3e50", linewidth=0.8
-            )
-            for bar in bars:
-                h = bar.get_height()
-                ax.annotate(
-                    f"{h:.2f}",
-                    xy=(bar.get_x() + bar.get_width() / 2, h),
-                    xytext=(0, 3),
-                    textcoords="offset points",
-                    ha="center",
-                    va="bottom",
-                    fontsize=7.0,
-                    fontweight="bold",
-                )
-
-        max_val = max(all_vals) if all_vals else 1.0
-        ax.set_ylim(0, max_val * 1.18)
-        ax.set_title(title, fontsize=11.5, fontweight="bold", pad=10)
-        ax.set_ylabel("Latency (ms)", fontsize=10, fontweight="bold")
-        ax.set_xticks(x)
-        ax.set_xticklabels(labels, fontsize=8.5)
-        ax.grid(axis="y")
-        ax.legend(loc="upper left", fontsize=8.2, frameon=True)
-
+    # 1. Combined 2-panel figure
+    fig, axes = plt.subplots(1, 2, figsize=(16.0, 6.2), dpi=300)
+    _draw_4way_panel(
+        axes[0], rows, labels, series_meta,
+        "Client Crypto Critical Path (Phase A + Phase B, p50)",
+        "crypto_p50_ms", decimals=3, bar_font_size=8.0,
+    )
+    _draw_4way_panel(
+        axes[1], rows, labels, series_meta,
+        "End-to-End Total Latency (With Wire, p50)",
+        "total_p50_ms", decimals=2, bar_font_size=8.0,
+    )
     plt.suptitle(
         "4-Way Ablation: Standard Sequential Baseline vs. Precompute & Parallelism",
         fontsize=13,
         fontweight="bold",
         y=1.01,
     )
-    plt.tight_layout()
+    plt.tight_layout(w_pad=2.5)
     out_png = os.path.join(out_dir, "fig_4way_ablation.png")
     plt.savefig(out_png, dpi=300, bbox_inches="tight")
+    plt.close(fig)
     print(f"[✔] Saved 4-way ablation plot -> {out_png}")
+
+    # 2. Standalone Client Crypto Critical Path figure
+    fig, ax = plt.subplots(figsize=(10.5, 5.8), dpi=300)
+    _draw_4way_panel(
+        ax, rows, labels, series_meta,
+        "Client Crypto Critical Path (Phase A + Phase B, p50)",
+        "crypto_p50_ms", decimals=3, bar_font_size=8.5,
+    )
+    plt.tight_layout()
+    out_crypto = os.path.join(out_dir, "fig_4way_crypto.png")
+    plt.savefig(out_crypto, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    print(f"[✔] Saved standalone crypto plot -> {out_crypto}")
+
+    # 3. Standalone End-to-End Total Latency figure
+    fig, ax = plt.subplots(figsize=(10.5, 5.8), dpi=300)
+    _draw_4way_panel(
+        ax, rows, labels, series_meta,
+        "End-to-End Total Latency (With Wire, p50)",
+        "total_p50_ms", decimals=2, bar_font_size=8.5,
+    )
+    plt.tight_layout()
+    out_e2e = os.path.join(out_dir, "fig_4way_e2e_total.png")
+    plt.savefig(out_e2e, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    print(f"[✔] Saved standalone E2E total plot -> {out_e2e}")
 
 
 def main():
