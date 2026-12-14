@@ -32,3 +32,4 @@ venv/
 .venv/
 env/
 fig*.png
+fig*.pdf
