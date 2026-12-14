@@ -121,7 +121,7 @@ bench_e2e: bench_e2e.o client.o $(ALL_COMMON)
 benchmark_suite: benchmark_suite.o $(ALL_COMMON)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
-bench_prims: bench_prims.o
+bench_prims: bench_prims.o $(ALL_COMMON)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 tests/test_key_pool.o: tests/test_key_pool.c
