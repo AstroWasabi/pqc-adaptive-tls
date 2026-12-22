@@ -18,7 +18,7 @@ Because *IEEE Access* requires its proprietary `ieeeaccess.cls`, `spotcolor.sty`
    - `access_client_crypto.pdf`
    - `access_timeline_frodokem.pdf`
    - `access_lan_e2e.pdf`
-   - `access_multi_regime.pdf`
+   - `access_lan_stacked_anatomy.pdf`
 3. Select compiler **`pdfLaTeX`** and click **Recompile**.
 
 ---

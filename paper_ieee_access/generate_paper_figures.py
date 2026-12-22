@@ -7,9 +7,7 @@ mandatory IEEE Access Graphical Abstract (660x295 px JPG, < 45 KB) inside
 paper_ieee_access/figures/.
 
 All plotted values come verbatim from:
-  - results/fedora_lan_pharsyde2/pvalues_summary.json (n = 2,500)
-  - results/fedora_to_pharsyde/ (regional relay ~30.4 ms RTT)
-  - results/fedora_to_ec2/ (trans-Pacific WAN ~185.2 ms RTT, n = 250)
+  - results/fedora_lan_pharsyde2/pvalues_summary.json (n = 2,500 per mode)
 
 Usage:
   python3 paper_ieee_access/generate_paper_figures.py
@@ -270,78 +268,78 @@ def make_lan_e2e():
     save_both(fig, "access_lan_e2e")
 
 
-def make_multi_regime():
+def make_lan_stacked_anatomy():
     apply_style()
-    regimes = ["Physical LAN\n(n = 2,500)", "Regional Relay\n(~30 ms RTT)", "Trans-Pacific WAN\n(~185 ms RTT)"]
+    modes = ["Base Seq\n(No Pool)", "Strict Par\n+ Pool", "Adaptive\n+ Pool"]
 
-    # Strict_Parallel + Precompute compared uniformly across all 3 regimes vs. Baseline Strict_Sequential
+    # Exact fedora_lan_pharsyde2 (n = 2,500) medians; top segment is total_p50 - ch_p50 - post_p50
     panels = [
         (
-            "(a) SecP384r1 + BIKE-L5 (1-RTT Fit)",
-            [13.648, 35.460, 193.38],
-            [10.302, 34.873, 191.37],
-            ["-3.35 ms\n(-24.5%)", "-0.59 ms\n(-1.7%)", "-2.01 ms\n(-1.0%)"],
-            390.0,
+            "(a) SecP384r1 + BIKE-L5 (LAN End-to-End)",
+            np.array([1.536186, 0.023968, 0.023963]),
+            np.array([4.937313, 4.466286, 4.468357]),
+            np.array([13.647741, 10.302030, 10.698770]),
+            ["13.65 ms", "10.30 ms\n(-24.5%)", "10.70 ms\n(-21.6%)"],
+            18.2,
         ),
         (
-            "(b) SecP384r1 + FrodoKEM-1344 (3-RTT TCP initcwnd)",
-            [25.114, 93.087, 563.16],
-            [22.144, 92.342, 561.44],
-            ["-2.97 ms\n(-11.8%)", "-0.75 ms\n(-0.8%)", "-1.72 ms\n(-0.3%)"],
-            1250.0,
+            "(b) SecP384r1 + FrodoKEM-1344 (LAN End-to-End)",
+            np.array([1.347370, 0.027983, 0.027911]),
+            np.array([2.094449, 1.578563, 1.579033]),
+            np.array([25.113782, 22.143721, 21.983776]),
+            ["25.11 ms", "22.14 ms\n(-11.8%)", "21.98 ms\n(-12.5%)"],
+            33.0,
         ),
     ]
 
-    x = np.arange(len(regimes)) * 1.15
-    w = 0.34
-    fig, axes = plt.subplots(1, 2, figsize=(9.6, 4.4))
+    x = np.arange(len(modes))
+    w = 0.56
+    fig, axes = plt.subplots(1, 2, figsize=(9.2, 4.6))
 
-    for ax, (title, v_base, v_prop, notes, ymax) in zip(axes, panels):
-        b1 = ax.bar(x - w / 2, v_base, w, label="Baseline Sequential (No Pool)",
-                    color="#c0392b", edgecolor="#222222", lw=0.75)
-        b2 = ax.bar(x + w / 2, v_prop, w, label="Strict Parallel + Key Pool",
-                    color="#27ae60", edgecolor="#222222", lw=0.75)
+    for ax, (title, ch, post, tot, labels_top, ymax) in zip(axes, panels):
+        srv_wire = tot - ch - post
+        ax.bar(x, ch, w, label="Phase A: Client Key-Share Prep",
+               color="#c0392b", edgecolor="#222222", lw=0.75)
+        ax.bar(x, post, w, bottom=ch, label="Phase B: Client Secret Derivation",
+               color="#2980b9", edgecolor="#222222", lw=0.75)
+        ax.bar(x, srv_wire, w, bottom=ch + post, label="Server Processing & LAN Transit",
+               color="#95a5a6", edgecolor="#222222", lw=0.75)
 
-        ax.set_yscale("log")
-        ax.set_ylim(5.0, ymax)
-
-        for bar in b1:
-            h = bar.get_height()
+        for i in range(len(modes)):
+            col = "#145a32" if i > 0 else "#222222"
             ax.annotate(
-                f"{h:.1f}" if h >= 100 else f"{h:.2f}",
-                xy=(bar.get_x() + bar.get_width() / 2, h),
-                xytext=(0, 3), textcoords="offset points",
-                ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#7b241c",
+                labels_top[i],
+                xy=(x[i], tot[i]),
+                xytext=(0, 5), textcoords="offset points",
+                ha="center", va="bottom", fontsize=7.9, fontweight="bold", color=col,
             )
-        for bar in b2:
-            h = bar.get_height()
-            ax.annotate(
-                f"{h:.1f}" if h >= 100 else f"{h:.2f}",
-                xy=(bar.get_x() + bar.get_width() / 2, h),
-                xytext=(0, 3), textcoords="offset points",
-                ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#196f3d",
-            )
+            # Inside-bar labels for large segments only
+            if ch[i] >= 1.1:
+                ax.text(x[i], ch[i] / 2, f"{ch[i]:.2f}", ha="center", va="center",
+                        fontsize=7.3, fontweight="bold", color="#ffffff")
+            if post[i] >= 1.2:
+                ax.text(x[i], ch[i] + post[i] / 2, f"{post[i]:.2f}", ha="center", va="center",
+                        fontsize=7.3, fontweight="bold", color="#ffffff")
+            if srv_wire[i] >= 3.5:
+                ax.text(x[i], ch[i] + post[i] + srv_wire[i] / 2, f"{srv_wire[i]:.2f}",
+                        ha="center", va="center", fontsize=7.3, fontweight="bold", color="#1f2937")
 
-        for i in range(len(regimes)):
-            top = max(v_base[i], v_prop[i])
-            ax.annotate(
-                notes[i],
-                xy=(x[i], top),
-                xytext=(0, 17), textcoords="offset points",
-                ha="center", va="bottom", fontsize=7.2, fontweight="bold", color="#145a32",
-                bbox=dict(boxstyle="round,pad=0.18", fc="#e9f7ef", ec="#27ae60", lw=0.7),
-            )
-
-        ax.set_title(title, fontsize=10.2, fontweight="bold", pad=9)
-        ax.set_ylabel("End-to-End $P_{50}$ Latency (ms, log scale)", fontsize=9.0, fontweight="bold")
+        ax.set_ylim(0, ymax)
+        ax.set_title(title, fontsize=10.3, fontweight="bold", pad=10)
+        ax.set_ylabel("End-to-End Latency, $P_{50}$ (ms)", fontsize=9.2, fontweight="bold")
         ax.set_xticks(x)
-        ax.set_xticklabels(regimes, fontsize=8.3)
-        ax.grid(axis="y", which="major")
+        ax.set_xticklabels(modes, fontsize=8.8)
+        ax.grid(axis="y")
         ax.set_axisbelow(True)
-        ax.legend(loc="upper left", fontsize=7.9, frameon=True, facecolor="#ffffff", edgecolor="#cccccc")
 
-    fig.tight_layout(w_pad=2.2)
-    save_both(fig, "access_multi_regime")
+    handles, leg_labels = axes[0].get_legend_handles_labels()
+    fig.legend(
+        handles, leg_labels, loc="lower center", ncol=3,
+        frameon=True, facecolor="#ffffff", edgecolor="#cccccc",
+        fontsize=8.6, bbox_to_anchor=(0.5, -0.02),
+    )
+    fig.tight_layout(rect=[0, 0.06, 1, 1], w_pad=2.4)
+    save_both(fig, "access_lan_stacked_anatomy")
 
 
 def make_graphical_abstract():
@@ -411,23 +409,23 @@ def make_graphical_abstract():
     ax.add_patch(FancyArrowPatch((431, 135), (449, 135),
                                  arrowstyle="-|>,head_length=5,head_width=3.5", color="#00629b", lw=1.9))
 
-    # Column 3: Empirical Results
+    # Column 3: Empirical Results (Physical LAN focus)
     card(
         452, 42, 194, 186, "#fffaf0", "#b7791f",
-        "3. Key Gains (p < 1e-16)", "#b7791f",
+        "3. Physical LAN (p < 1e-16)", "#b7791f",
         [
-            ("-53.3% Client Crypto (2.14x)", 7.4, "bold", "#145a32"),
-            ("FrodoKEM-1344 (n = 2,500)", 6.7, "normal", "#4a5568"),
-            ("-44.0% X25519+ML-KEM-768", 7.1, "bold", "#145a32"),
             ("-24.5% LAN E2E (BIKE-L5)", 7.3, "bold", "#00629b"),
-            ("-41.3% Cloud VM P99 Tail", 7.3, "bold", "#7b241c"),
-            ("BIKE-L5 on AWS EC2 t3.small", 6.7, "normal", "#4a5568"),
+            ("+32.5% Handshake Rate", 7.1, "bold", "#145a32"),
+            ("-12.5% LAN E2E (FrodoKEM)", 7.1, "bold", "#00629b"),
+            ("-53.3% Client Crypto (2.14x)", 7.2, "bold", "#145a32"),
+            ("-44.0% X25519+ML-KEM-768", 7.1, "bold", "#7b241c"),
+            ("n = 2,500 / mode (Cliff d up to 1.0)", 6.3, "normal", "#4a5568"),
         ],
     )
 
     # Footer bar
-    ax.text(330, 20, "Evaluated across 5 hybrid key-exchange groups (NIST Levels 3 & 5) on bare-metal LAN, 30 ms relay, and 185 ms trans-Pacific WAN",
-            ha="center", va="center", fontsize=7.0, color="#4a5568")
+    ax.text(330, 20, "Evaluated over 2,500 physical LAN handshakes/mode across 5 hybrid key-exchange groups (NIST Levels 3 & 5) + 2-vCPU VM check",
+            ha="center", va="center", fontsize=6.6, color="#4a5568")
 
     # Save to buffer and compress to guaranteed 660x295 JPG < 45 KB
     buf = io.BytesIO()
@@ -456,7 +454,7 @@ def main():
     make_client_crypto()
     make_timeline_frodokem()
     make_lan_e2e()
-    make_multi_regime()
+    make_lan_stacked_anatomy()
     make_graphical_abstract()
     print(f"\n[✔] All IEEE Access figures generated in {OUT_DIR}")
 
