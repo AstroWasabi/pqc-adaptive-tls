@@ -6,12 +6,13 @@ Generates Figure 1: Interleaved Ablation Testbed & Data-Flow Diagram
 matching the visual style of analysis/plot_protocol_structure.py.
 
 Outputs:
-  - docs/figures/fig_exp_fig1_testbed.png (300 DPI)
-  - docs/figures/fig_exp_fig1_testbed.pdf (vector)
+  - docs/figures/fig_exp_fig1_testbed.{png,pdf}
+  - docs/figures/fig_exp_fig2_blocked_vs_interleaved.{png,pdf}
 
 Usage:
-  python3 analysis/plot_experiment_design.py
-  python3 analysis/plot_experiment_design.py --out-dir docs/figures
+  python3 analysis/plot_experiment_design.py --fig all
+  python3 analysis/plot_experiment_design.py --fig 1
+  python3 analysis/plot_experiment_design.py --fig 2 --out-dir docs/figures
 ===========================================================================
 """
 
@@ -21,6 +22,7 @@ import os
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Patch, Rectangle
 
 
@@ -270,16 +272,221 @@ def render_fig1_testbed(png_path, pdf_path):
     plt.close(fig)
 
 
+def render_fig2_design_comparison(png_path, pdf_path):
+    plt.rcParams.update({
+        "font.family": "serif",
+        "font.serif": ["Times New Roman", "Times", "DejaVu Serif"],
+        "figure.facecolor": "#ffffff",
+        "axes.facecolor": "#ffffff",
+    })
+
+    # Palette matched to Figure 1 & plot_protocol_structure.py
+    c_base_fc, c_base_ec = "#e5e7eb", "#374151"
+    c_null_fc, c_null_ec = "#cbd5e1", "#1e293b"
+    c_par_fc,  c_par_ec  = "#e3f2fd", "#00629b"
+    c_pool_fc, c_pool_ec = "#d8f3dc", "#1e8449"
+    c_srv_fc,  c_srv_ec  = "#fff3e0", "#c05621"
+    c_full_fc, c_full_ec = "#a7f3d0", "#047857"
+
+    # Simulated drifting latency curve (ILLUSTRATION ONLY — not measured data)
+    t = np.linspace(0, 100, 600)
+    drift = (
+        0.72 * np.cos(np.pi * t / 100.0)
+        + 0.24 * np.sin(2 * np.pi * t / 29.0 + 0.3)
+        + 0.12 * np.sin(2 * np.pi * t / 12.0 - 0.7)
+    )
+
+    fig, (ax1, ax2) = plt.subplots(
+        2, 1, figsize=(11.4, 6.7), sharex=True,
+        gridspec_kw={"height_ratios": [1.0, 1.15], "hspace": 0.34},
+    )
+
+    fig.suptitle(
+        "Figure 2: Old Blocked Design vs. New Interleaved Design",
+        fontsize=13.5, fontweight="bold", color="#111111", y=0.985,
+    )
+    fig.text(
+        0.5, 0.937,
+        "Illustrative schematic with simulated ambient latency drift (not measured data)",
+        ha="center", va="center", fontsize=9.0, style="italic", color="#4b5563",
+    )
+
+    # ── Panel (a): Old Blocked Design ─────────────────────────────────────
+    ax1.axvspan(0, 50, color="#fee2e2", alpha=0.45, zorder=0)
+    ax1.axvspan(50, 100, color="#dcfce7", alpha=0.45, zorder=0)
+    ax1.plot(t, drift, color="#475569", lw=1.8, zorder=2, label="Simulated network/host drift")
+    ax1.axhline(0.0, color="#94a3b8", lw=0.9, ls="--", zorder=1)
+
+    m_base = float(np.mean(drift[t < 50]))
+    m_pool = float(np.mean(drift[t >= 50]))
+    ax1.hlines(m_base, 2, 48, colors="#b91c1c", lw=2.3, ls="-", zorder=3)
+    ax1.hlines(m_pool, 52, 98, colors="#15803d", lw=2.3, ls="-", zorder=3)
+
+    # Block timeline bar at bottom of ax1
+    bar_y, bar_h = -1.78, 0.42
+    ax1.add_patch(Rectangle((0, bar_y), 49.4, bar_h, facecolor="#fecaca", edgecolor="#991b1b", lw=1.0, zorder=3))
+    ax1.text(24.7, bar_y + bar_h / 2, "Block 1:  All Baseline handshakes",
+             ha="center", va="center", fontsize=8.3, fontweight="bold", color="#7f1d1d", zorder=4)
+    ax1.add_patch(Rectangle((50.6, bar_y), 49.4, bar_h, facecolor="#bbf7d0", edgecolor="#166534", lw=1.0, zorder=3))
+    ax1.text(75.3, bar_y + bar_h / 2, "Block 2:  All Pooled handshakes",
+             ha="center", va="center", fontsize=8.3, fontweight="bold", color="#14532d", zorder=4)
+
+    # Confound vertical double-arrow between block means
+    ax1.annotate(
+        "", xy=(50, m_pool), xytext=(50, m_base),
+        arrowprops=dict(arrowstyle="<|-|>,head_width=0.28,head_length=0.4", color="#b91c1c", lw=1.6),
+        zorder=5,
+    )
+    ax1.text(
+        52.0, (m_base + m_pool) / 2 + 0.08,
+        f"Drift bias = {m_pool - m_base:+.2f} ms\n(confounded with treatment!)",
+        ha="left", va="center", fontsize=7.8, fontweight="bold", color="#991b1b",
+        bbox=dict(boxstyle="round,pad=0.26", fc="#fef2f2", ec="#b91c1c", lw=0.85),
+        zorder=6,
+    )
+
+    ax1.text(25, m_base + 0.36, f"Block 1 mean drift: {m_base:+.2f} ms",
+             ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#991b1b")
+    ax1.text(83, m_pool + 0.16, f"Block 2 mean drift: {m_pool:+.2f} ms",
+             ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#166534",
+             bbox=dict(boxstyle="round,pad=0.14", fc="#ecfdf5", ec="none"))
+
+    ax1.set_title("(a) Old Design — Separate Contiguous Blocks (Drift Confounded)",
+                  loc="left", fontsize=10.3, fontweight="bold", color="#111111", pad=7)
+    ax1.set_ylabel("Ambient Drift\n(ms, illustrative)", fontsize=8.8, fontweight="bold")
+    ax1.set_ylim(-1.95, 1.48)
+    ax1.set_yticks([-1.0, -0.5, 0.0, 0.5, 1.0])
+    ax1.grid(axis="y", color="#e2e8f0", ls=":", lw=0.7)
+    ax1.spines["top"].set_visible(False)
+    ax1.spines["right"].set_visible(False)
+
+    # ── Panel (b): New Interleaved Design ─────────────────────────────────
+    ax2.plot(t, drift, color="#475569", lw=1.8, zorder=2, label="Same drifting network/host curve")
+    ax2.axhline(0.0, color="#94a3b8", lw=0.9, ls="--", zorder=1)
+
+    arms = [
+        ("base",     c_base_fc, c_base_ec, "B"),
+        ("null",     c_null_fc, c_null_ec, "N"),
+        ("par",      c_par_fc,  c_par_ec,  "P"),
+        ("seqpool",  c_pool_fc, c_pool_ec, "S"),
+        ("parpool",  c_pool_fc, c_pool_ec, "PP"),
+        ("srvpool",  c_srv_fc,  c_srv_ec,  "SV"),
+        ("full_par", c_full_fc, c_full_ec, "FP"),
+        ("full_ada", c_full_fc, c_full_ec, "FA"),
+    ]
+
+    rng = np.random.default_rng(7)
+    n_rounds = 8
+    round_w = 100.0 / n_rounds
+    slot_w = (round_w - 0.8) / len(arms)
+    strip_y, strip_h = -1.82, 0.44
+
+    base_samples, full_samples, null_samples = [], [], []
+    for r in range(n_rounds):
+        x0 = r * round_w + 0.4
+        if r > 0:
+            ax2.axvline(r * round_w, color="#cbd5e1", lw=0.85, ls="-", zorder=0)
+        ax2.text(r * round_w + round_w / 2, strip_y + strip_h + 0.08, f"R{r + 1}",
+                 ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#334155")
+        perm = rng.permutation(len(arms))
+        for pos, idx in enumerate(perm):
+            name, fc, ec, short = arms[idx]
+            sx = x0 + pos * slot_w
+            cx = sx + slot_w / 2
+            ax2.add_patch(Rectangle((sx, strip_y), slot_w - 0.08, strip_h,
+                                    facecolor=fc, edgecolor=ec, lw=0.65, zorder=3))
+            ax2.text(cx - 0.04, strip_y + strip_h / 2, short,
+                     ha="center", va="center", fontsize=5.1, fontweight="bold",
+                     color="#111111", zorder=4)
+            y_val = float(np.interp(cx, t, drift))
+            if name == "base":
+                base_samples.append((cx, y_val))
+            elif name == "full_par":
+                full_samples.append((cx, y_val))
+            elif name == "null":
+                null_samples.append((cx, y_val))
+
+    # Plot dots on the drift curve for base & full_par to show equal time coverage
+    bx, by = zip(*base_samples)
+    fx, fy = zip(*full_samples)
+    ax2.scatter(bx, by, s=34, color="#475569", edgecolor="#111111", lw=0.7, zorder=5, label="base samples (spread across time)")
+    ax2.scatter(fx, fy, s=34, color="#10b981", edgecolor="#064e3b", lw=0.7, zorder=5, label="full_par samples (same window)")
+
+    mb = float(np.mean(by))
+    mf = float(np.mean(fy))
+    ax2.text(
+        98.5, 1.72,
+        f"Mean drift sampled (8 rounds shown):\n  base: {mb:+.2f} ms  |  full_par: {mf:+.2f} ms\n  Net bias = {mf - mb:+.2f} ms (cancels!)",
+        ha="right", va="top", fontsize=7.6, fontweight="bold", color="#14532d",
+        bbox=dict(boxstyle="round,pad=0.28", fc="#ecfdf5", ec="#059669", lw=0.9),
+        zorder=6,
+    )
+
+    # Inset callout for null noise-floor control
+    ax2.text(
+        1.5, 1.72,
+        "Noise-Floor Control (null ≡ base)\nIdentical code runs in every round;\nΔ(null − base) sets minimum detectable effect.",
+        ha="left", va="top", fontsize=7.3, color="#1e293b",
+        bbox=dict(boxstyle="round,pad=0.28", fc="#f1f5f9", ec="#475569", lw=0.85),
+        zorder=6,
+    )
+
+    ax2.set_title("(b) New Design — Per-Round Shuffled Interleaving (Drift Cancels Across Arms)",
+                  loc="left", fontsize=10.3, fontweight="bold", color="#111111", pad=7)
+    ax2.set_ylabel("Ambient Drift\n(ms, illustrative)", fontsize=8.8, fontweight="bold")
+    ax2.set_xlabel("Elapsed Experiment Time  (one batch = 200 shuffled rounds; 8 rounds shown)",
+                   fontsize=9.1, fontweight="bold", labelpad=8)
+    ax2.set_xlim(0, 100)
+    ax2.set_ylim(-1.98, 1.88)
+    ax2.set_yticks([-1.0, -0.5, 0.0, 0.5, 1.0])
+    ax2.grid(axis="y", color="#e2e8f0", ls=":", lw=0.7)
+    ax2.spines["top"].set_visible(False)
+    ax2.spines["right"].set_visible(False)
+
+    # Compact legend below panel (b)
+    leg_handles = [
+        Patch(facecolor=c_base_fc, edgecolor=c_base_ec, lw=0.8, label="B: base"),
+        Patch(facecolor=c_null_fc, edgecolor=c_null_ec, lw=0.8, label="N: null (≡ base)"),
+        Patch(facecolor=c_par_fc,  edgecolor=c_par_ec,  lw=0.8, label="P: par"),
+        Patch(facecolor=c_pool_fc, edgecolor=c_pool_ec, lw=0.8, label="S: seqpool / PP: parpool"),
+        Patch(facecolor=c_srv_fc,  edgecolor=c_srv_ec,  lw=0.8, label="SV: srvpool"),
+        Patch(facecolor=c_full_fc, edgecolor=c_full_ec, lw=0.8, label="FP: full_par / FA: full_ada"),
+    ]
+    fig.legend(
+        handles=leg_handles, loc="lower center", ncol=6,
+        frameon=True, facecolor="#f8fafc", edgecolor="#cbd5e1",
+        fontsize=7.3, handlelength=1.4, columnspacing=1.0,
+        bbox_to_anchor=(0.5, 0.008),
+    )
+
+    fig.subplots_adjust(left=0.09, right=0.98, top=0.885, bottom=0.145)
+    if png_path:
+        fig.savefig(png_path, dpi=300, bbox_inches="tight")
+        print(f"[✔] Saved PNG -> {png_path}")
+    if pdf_path:
+        fig.savefig(pdf_path, bbox_inches="tight")
+        print(f"[✔] Saved PDF -> {pdf_path}")
+    plt.close(fig)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Generate Figure 1: Interleaved Ablation Testbed Diagram.")
+    parser = argparse.ArgumentParser(description="Generate experiment-design diagrams.")
+    parser.add_argument("--fig", choices=["1", "2", "all"], default="all",
+                        help="Which figure(s) to generate (default: all)")
     parser.add_argument("--out-dir", default="docs/figures", help="Output directory")
     args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
-    render_fig1_testbed(
-        png_path=os.path.join(args.out_dir, "fig_exp_fig1_testbed.png"),
-        pdf_path=os.path.join(args.out_dir, "fig_exp_fig1_testbed.pdf"),
-    )
+    if args.fig in ("1", "all"):
+        render_fig1_testbed(
+            png_path=os.path.join(args.out_dir, "fig_exp_fig1_testbed.png"),
+            pdf_path=os.path.join(args.out_dir, "fig_exp_fig1_testbed.pdf"),
+        )
+    if args.fig in ("2", "all"):
+        render_fig2_design_comparison(
+            png_path=os.path.join(args.out_dir, "fig_exp_fig2_blocked_vs_interleaved.png"),
+            pdf_path=os.path.join(args.out_dir, "fig_exp_fig2_blocked_vs_interleaved.pdf"),
+        )
 
 
 if __name__ == "__main__":
