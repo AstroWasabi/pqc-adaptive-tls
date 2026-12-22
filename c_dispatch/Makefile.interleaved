@@ -1,0 +1,20 @@
+# c_dispatch/Makefile.interleaved
+# ═══════════════════════════════════════════════════════════════════
+# Builds the interleaved ablation benchmark WITHOUT modifying the main
+# Makefile. Re-uses all of its variables, objects, and liboqs/OpenSSL
+# detection.
+#
+#   make -f Makefile.interleaved            # build ./bench_interleaved
+#   make -f Makefile.interleaved clean-interleaved
+# ═══════════════════════════════════════════════════════════════════
+
+include Makefile
+
+bench_interleaved: bench_interleaved.o client.o $(ALL_COMMON)
+	$(CC) -o $@ $^ $(LDFLAGS)
+
+.DEFAULT_GOAL := bench_interleaved
+
+.PHONY: clean-interleaved
+clean-interleaved:
+	rm -f bench_interleaved bench_interleaved.o
