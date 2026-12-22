@@ -1,0 +1,534 @@
+\documentclass{ieeeaccess}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+
+% Prevent bold math / bfseries errors under ieeeaccess.cls
+\makeatletter
+\g@addto@macro\bfseries{\boldmath}
+\makeatother
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+\history{Date of publication xxxx 00, 0000, date of current version xxxx 00, 0000.}
+\doi{10.1109/ACCESS.2027.DOI}
+
+\title{Optimizing Hybrid Post-Quantum TLS 1.3 Key Exchange Through Ephemeral Key Pooling and Adaptive Parallel Execution}
+
+\author{\uppercase{Pranav Harithasa}\authorrefmark{1},
+and \uppercase{Noriaki Kamiyama}\authorrefmark{2}, \IEEEmembership{Senior Member, IEEE}}
+\address[1]{Graduate School of Information Science and Engineering, Ritsumeikan University, Ibaraki, Osaka 567-8570, Japan (e-mail: gr0759ef@ed.ritsumei.ac.jp)}
+\address[2]{College of Information Science and Engineering, Ritsumeikan University, Ibaraki, Osaka 567-8570, Japan (e-mail: kamiaki@fc.ritsumei.ac.jp)}
+
+\tfootnote{This work was supported by JSPS KAKENHI Grant Number 25K03113. An earlier, preliminary version of this work was presented at the IEEE International Conference on Information Networking (ICOIN)~\cite{harithasa_icoin2027}.}
+
+\markboth
+{Harithasa \headeretal: Optimizing Hybrid Post-Quantum TLS 1.3 Key Exchange}
+{Harithasa \headeretal: Optimizing Hybrid Post-Quantum TLS 1.3 Key Exchange}
+
+\corresp{Corresponding author: Pranav Harithasa (e-mail: gr0759ef@ed.ritsumei.ac.jp).}
+
+\begin{abstract}
+Hybrid post-quantum key exchange in TLS 1.3 combines classical elliptic-curve Diffie--Hellman (ECDH) with a post-quantum key encapsulation mechanism (KEM) so session secrecy holds unless both algorithms fail. That dual guarantee creates two distinct client-side stalls: ephemeral keypair generation before transmitting {\it ClientHello} (Phase~A), and interactive secret derivation after receiving {\it ServerHello} (Phase~B). Production TLS libraries execute both phases serially on demand, leaving idle client cores unused on compute-intensive fallback groups such as FrodoKEM-1344 and BIKE-L5, whereas unconditional multithreading adds synchronization and hypervisor preemption overhead on lightweight groups and small virtual machines. This article presents a two-phase optimization framework combining (1) asynchronous dual ephemeral key pools (on both client and server) that remove keypair generation from the handshake critical path, and (2) a hardware- and load-aware adaptive dispatch switch driven by boot-time host telemetry and rate-limited CPU load monitoring. Using a custom networked binary protocol (Wire~V2) implementing RFC~9954 secret concatenation, HKDF-SHA256 derivation, and HMAC-SHA256 key confirmation, we directly benchmark five hybrid key-exchange groups spanning NIST Security Levels~3 and~5 across a physical local area network ($n = 2{,}500$ handshakes per mode), a regional relay ($\approx$30.4\,ms RTT), a trans-Pacific cloud link ($\approx$185.2\,ms RTT), and a virtualized 2-vCPU AWS EC2 instance. Pre-computed pooling accelerates Phase~A by 6.8$\times$ to 64.1$\times$ ($p < 10^{-16}$, Cliff's $\delta = +1.00$) while requiring only 3.01\,MB of raw key material across 32 slots per group. Together with adaptive Phase~B routing, local client-side key-exchange processing latency falls by 25.0\%--53.3\% across all five groups (up to 2.14$\times$ on FrodoKEM-1344), while preventing the 71\% Phase~B pthread regression observed on X25519+ML-KEM-768. Over the physical LAN, end-to-end handshake latency drops by 24.5\% ($-3.35$\,ms, $\delta = +0.77$) on BIKE-L5 and 12.5\% ($-3.13$\,ms, $p < 10^{-16}$) on FrodoKEM-1344.
+\end{abstract}
+
+\begin{keywords}
+Adaptive dispatch, ephemeral key pooling, hybrid key exchange, parallel cryptography, post-quantum cryptography, tail latency, TLS~1.3.
+\end{keywords}
+
+\titlepgskip=-15pt
+
+\maketitle
+
+\section{Introduction}
+\label{sec:introduction}
+\PARstart{P}{ublic-key} cryptosystems based on integer factorization and discrete logarithms face eventual compromise by fault-tolerant quantum computers executing Shor's algorithm~\cite{mosca2018}. In response, the U.S. National Institute of Standards and Technology (NIST) finalized its first post-quantum key-encapsulation standard, ML-KEM (FIPS~203), in August 2024~\cite{nist2024}. To protect against both quantum adversaries and potential cryptanalytic weaknesses in newer lattice constructions, IETF RFC~9954 specifies hybrid key exchange for TLS~1.3~\cite{rfc9954}. A hybrid key-exchange group runs a classical elliptic-curve Diffie--Hellman (ECDH) exchange alongside a post-quantum KEM and combines their shared secrets during key derivation~\cite{giacon2018}.
+
+Deploying hybrid key exchange introduces measurable latency overhead on every new connection. Compared with a classical X25519 handshake, the client performs two independent cryptographic stages on the connection setup critical path:
+\begin{enumerate}
+    \item {\it Phase~A (Key-Share Preparation, pre-{\it ClientHello}):} generating both a classical ephemeral keypair and a post-quantum KEM keypair and serializing their public components into the outgoing {\it ClientHello} message.
+    \item {\it Phase~B (Interactive Secret Derivation, post-{\it ServerHello}):} executing classical ECDH shared-secret agreement alongside post-quantum KEM decapsulation, concatenating both shared secrets, and deriving the session key.
+\end{enumerate}
+
+For standardized structured-lattice groups such as X25519+ML-KEM-768, total client compute remains below 0.25\,ms on modern desktop silicon. For conservative fallback algorithms recommended for cryptographic agility---namely unstructured lattice schemes such as FrodoKEM-1344~\cite{bsi_tr02102,anssi_pqc} and code-based schemes such as BIKE-L5~\cite{nistir8545}---on-demand Phase~A and Phase~B work reaches 3.4--6.5\,ms on a bare-metal client and exceeds 10--13\,ms under virtualized cloud scheduling. Mainstream TLS libraries (including upstream OpenSSL, BoringSSL, and wolfSSL) compute both stages serially inside the calling thread on demand. On multi-core clients, that design leaves idle execution units unused during heavy handshakes. Yet unconditionally spawning worker threads adds pthread synchronization latency, cache invalidation, and hypervisor preemption jitter that slow down lightweight groups and 2-vCPU virtual machines~\cite{fitzgibbon2024}.
+
+We address both stalls with a unified client--server framework that separates ephemeral key generation from the live handshake and routes interactive Phase~B computation dynamically. On the client, an asynchronous dual ephemeral key pool pre-generates and serializes paired classical and post-quantum key shares in the background, turning Phase~A into an $O(1)$ ring-buffer pop followed by secure zeroization after single use. On the server, an optional idle-window key pool pre-computes classical ephemeral keypairs and replenishes them only after 500\,ms of inactivity (or when occupancy drops below a low watermark). During Phase~B, a lightweight adaptive switch reads boot-time host telemetry (core count and hypervisor presence) and rate-limited CPU load to select either sequential execution or core-pinned dual-thread execution across Cores~0 and~1.
+
+\subsection{Relationship to Preliminary Conference Version}
+A preliminary version of this study appeared at the IEEE International Conference on Information Networking (ICOIN)~\cite{harithasa_icoin2027}, which evaluated single-host local parallel execution of hybrid key-exchange groups and mapped static dispatch rules post hoc onto measured sequential and parallel runs. This journal article substantially extends the conference work in five ways:
+\begin{enumerate}
+    \item {\it Dual Ephemeral Key Pooling (Phase~A):} We design and implement a thread-safe asynchronous ring-buffer pool storing both classical and post-quantum ephemeral key shares on the client (plus an idle-window classical pool on the server), removing up to 98.4\% of Phase~A latency with secure memory cleansing.
+    \item {\it Live Adaptive Dispatch with Dynamic Load Backoff:} Unlike the post-hoc rule evaluation in~\cite{harithasa_icoin2027}, the dispatch engine now executes directly as an instrumented third benchmark mode ({\tt Adaptive\_Switch}) with 100\,ms rate-limited system load monitoring ({\tt load\_per\_core} $\ge 0.80$ backoff) and boot-calibrated signaling telemetry.
+    \item {\it Networked Wire~V2 Protocol:} We replace local single-process timing with a TCP client--server binary framing protocol implementing {\it ClientHello}, {\it ServerHello}, RFC~9954 secret concatenation, HKDF-SHA256 derivation, and constant-time HMAC-SHA256 {\it ServerFinished} key confirmation.
+    \item {\it Multi-Regime Network Evaluation:} Beyond bare-metal vs. cloud local compute, we evaluate end-to-end key-exchange latency across three distinct network regimes: a physical lab LAN ($n = 2{,}500$ handshakes per mode), a regional relay overlay ($\approx$30.4\,ms RTT), and a trans-Pacific cloud link ($\approx$185.2\,ms RTT, exposing TCP {\tt initcwnd} 3-RTT effects on FrodoKEM-1344).
+    \item {\it Non-Parametric Statistical Rigor:} Every LAN comparison is evaluated with two-sided tie- and continuity-corrected Mann--Whitney~U tests, Welch's unequal-variance $t$-tests, Cliff's $\delta$ effect sizes, interquartile ranges (IQR), coefficients of variation (CV\%), and $P_{99}/P_{50}$ tail ratios.
+\end{enumerate}
+
+\subsection{Summary of Contributions}
+The main contributions of this article are as follows:
+\begin{itemize}
+    \item {\it Two-phase hybrid key-exchange optimization:} A client--server C architecture uniting asynchronous dual ephemeral key pooling with core-pinned parallel Phase~B execution, isolating key-share preparation from interactive secret derivation without altering RFC~9954 cryptographic semantics.
+    \item {\it Hardware- and load-aware adaptive dispatch:} A five-rule dispatch engine incorporating boot-time hypervisor detection, core topology, workload classification, and rate-limited CPU contention monitoring to prevent parallel slowdowns on lightweight groups and constrained VMs.
+    \item {\it Quantitative wire and memory characterization:} Exact serialized Wire~V2 byte budgets, TCP initial congestion window segment counts, and raw key-pool RAM footprints across all five evaluated NIST Level~3 and Level~5 hybrid key-exchange groups.
+    \item {\it Multi-regime empirical analysis:} Large-sample measurements ($n = 2{,}500$ LAN handshakes per mode; $n = 250$ counterbalanced multi-batch WAN handshakes) demonstrating statistically significant gains ($p < 10^{-16}$) on client processing across every group and substantial physical LAN end-to-end reductions on heavy fallback algorithms.
+\end{itemize}
+
+The remainder of this article is organized as follows. Section~\ref{sec:related} reviews post-quantum standards, transport constraints, key pre-computation, and concurrent scheduling. Section~\ref{sec:arch} details the two-phase architecture, key-pool mechanics, telemetry subsystem, and adaptive dispatch rules. Section~\ref{sec:method} specifies the testbeds, wire/memory budgets, and statistical protocol. Section~\ref{sec:results} analyzes the experimental results across Phase~A, client critical path, physical LAN, regional relay, trans-Pacific WAN, and virtualized cloud hosts. Section~\ref{sec:discussion} covers forward secrecy, threshold tuning, and study limitations. Section~\ref{sec:conclusion} concludes the paper and outlines future work.
+
+\section{Background and Related Work}
+\label{sec:related}
+
+\subsection{Hybrid Post-Quantum Key Exchange and Cryptographic Agility}
+Under IETF RFC~9954~\cite{rfc9954}, a hybrid TLS~1.3 key-exchange group carries concatenated classical and post-quantum public shares inside the {\it key\_share} extension, concatenates both resulting shared secrets, and supplies the combined input keying material (IKM) to the key schedule. This design preserves confidentiality even if one primitive is broken after traffic capture, matching the dual-security model formalized for KEM combiners~\cite{giacon2018}. In parallel, the NSA's Commercial National Security Algorithm Suite~2.0 (CNSA~2.0) advisory promotes transitioning National Security Systems to quantum-resistant primitives such as ML-KEM-1024 by 2030~\cite{cnsa2}; while CNSA~2.0 targets pure post-quantum end-states rather than universally requiring hybrid ECDH+KEM constructions, it allows hybrid key exchange where mandated by protocol standards during migration.
+
+Because ML-KEM relies on structured Module-LWE assumptions~\cite{nist2024}, national cybersecurity agencies including Germany's BSI~\cite{bsi_tr02102} and France's ANSSI~\cite{anssi_pqc} advise preserving cryptographic agility via conservative fallbacks grounded in distinct mathematical hardness problems. FrodoKEM-1344 builds on unstructured Learning With Errors (plain LWE), eliminating polynomial ring structure at the cost of large matrices and multi-kilobyte keys~\cite{frodokem_spec}. BIKE-L5 is a code-based KEM evaluated in NIST's fourth round~\cite{nistir8545} whose security rests on decoding quasi-cyclic moderate-density parity-check (QC-MDPC) codes, yielding much smaller payloads than FrodoKEM but heavier iterative decoding during client decapsulation. Evaluating standardized ML-KEM alongside FrodoKEM-1344 and BIKE-L5 captures both current production traffic and worst-case fallback overhead.
+
+\subsection{Payload Inflation and TCP Initial Congestion Window Limits}
+Prior empirical studies of post-quantum TLS~1.3~\cite{paquin2020,sikeridis2020,heterogeneous2025} established that key and ciphertext inflation interacts directly with transport framing and packet loss. On standard Linux kernels implementing RFC~6928, the TCP initial congestion window ({\tt initcwnd}) defaults to 10 maximum segment sizes ($\approx$14.6\,KB for 1{,}460-byte IPv4 MSS)~\cite{rfc6928}. When a {\it ClientHello} or {\it ServerHello} fits within 10 segments, the peer receives the complete message in a single round-trip time (RTT). Once the serialized payload exceeds 14.6\,KB---as happens with FrodoKEM-1344's 21.5\,KB public key and 21.6\,KB ciphertext---the sender pauses after transmitting 10 segments to wait for an acknowledgment before sending the remainder, inflating handshake wall-clock time from 1~RTT to 3~RTT across both flights. Distinguishing transport-induced RTT multiplication from client-side computation is therefore essential when interpreting end-to-end handshake benchmarks.
+
+\subsection{Ephemeral Key Pre-Computation and Forward Secrecy}
+Because Phase~A keypair generation depends on neither server messages nor session nonces, TLS implementations can generate ephemeral Diffie--Hellman and KEM keypairs asynchronously ahead of connection arrival. Recent analyses of post-quantum handshake latency highlight client-side TCP-to-TLS preparation delays caused by generating large PQC keys inline immediately after TCP connection establishment~\cite{gomez2026}. In contrast to long-lived semi-static keys, which sacrifice forward secrecy, a bounded single-use ephemeral key pool preserves per-session forward secrecy provided each key share is popped exclusively by one handshake and wiped from memory immediately after decapsulation. Careful replenishment policies are also necessary on servers so background key generation does not compete with live request processing during traffic bursts.
+
+\subsection{Concurrent Execution and Virtualization Overhead}
+Earlier parallel TLS acceleration focused largely on server-side GPU offloading and multi-connection batching to maximize aggregate throughput~\cite{batch_tls}. Single-connection client latency on commodity CPUs has received less attention, and production TLS stacks continue to run hybrid ECDH and KEM operations sequentially. On virtualized cloud platforms, hypervisor preemption, vCPU scheduling jitter, and shared SMT execution units amplify the cost of thread wakeups and barrier synchronization~\cite{xavier2013}. Even hardware-offloaded architectures such as AWS Nitro retain scheduling variability across sibling hyperthreads~\cite{fitzgibbon2024}. Topology-aware scheduling techniques established in high-performance computing~\cite{hpc_sched} and database engines~\cite{db_sched} motivate routing decisions grounded in host core topology, virtualization detection, and workload weight. Unlike long-running batch profilers, sub-millisecond key-exchange paths require zero-allocation lookup rules and rate-limited load sampling to avoid inflating the critical path.
+
+\section{Two-Phase Hybrid Key-Exchange Architecture}
+\label{sec:arch}
+
+\subsection{Protocol Operation Structure and Wire V2 Framing}
+Fig.~\ref{fig:protocol_structure} maps our implementation onto the four cryptographic stages ({\tt S1}--{\tt S4}) of a hybrid TLS~1.3 1-RTT handshake. To isolate key-exchange computation and network framing consistently across platforms, our Wire~V2 protocol implements the complete two-phase hybrid key-exchange exchange while omitting X.509 certificate parsing and signature verification ({\it EncryptedExtensions}, {\it Certificate}, {\it CertificateVerify}).
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.88\textwidth]{figures/access_protocol_structure.pdf}
+\caption{Two-phase hybrid TLS~1.3 key-exchange operation structure ({\tt S1}--{\tt S4}) implemented in Wire~V2. Solid arrows denote evaluated key-exchange flights; grey arrows show omitted standard TLS~1.3 PKI context for orientation.}
+\label{fig:protocol_structure}
+\end{figure*}
+
+Every Wire~V2 message begins with a packed 12-byte header ({\tt WireHeaderV2}) containing a 4-byte magic tag ({\tt TLS2}), 2-byte message type, 2-byte hybrid group identifier, and 4-byte payload length in network byte order. The evaluated handshake executes three flights:
+\begin{enumerate}
+    \item {\it ClientHello ({\tt S1}, Client $\to$ Server):} Carries an 8-byte metadata struct (KDF selector, classical public key length, PQC public key length) followed by the raw X25519 or DER-encoded SPKI public key and the PQC KEM public key. Phase~A latency ($T_{\text{CH}}$) is measured from key acquisition (pool pop or inline keygen) through completion of {\tt send\_all()}.
+    \item {\it ServerHello ({\tt S2}--{\tt S3}, Server $\to$ Client):} The server acquires an ephemeral classical keypair (from its idle-window pool when {\tt --precompute} is enabled, or inline otherwise), derives the ECDH shared secret, encapsulates against the client's PQC public key via {\tt liboqs}, derives the 32-byte session secret, and transmits the 8-byte metadata header, server classical public key, and PQC ciphertext.
+    \item {\it ServerFinished ({\tt S3}--{\tt S4}, Server $\to$ Client):} Immediately following {\it ServerHello}, the server transmits a 32-byte HMAC-SHA256 key-confirmation tag computed over the label {\tt "server finished"}. Upon receiving {\it ServerHello}, the client executes Phase~B ({\tt S4}), measuring $T_{\text{post}}$ across ECDH derivation, KEM decapsulation, and HKDF-SHA256 derivation, then verifies the server tag in constant time using OpenSSL's {\tt CRYPTO\_memcmp()}.
+\end{enumerate}
+
+All TCP sockets enable {\tt TCP\_NODELAY} to disable Nagle buffering so small headers and {\it ServerFinished} tags leave immediately without artificial 40\,ms delayed-ACK stalls.
+
+\subsection{Asynchronous Ephemeral Key Pooling}
+\label{subsec:keypool}
+Phase~A optimization operates independently on both endpoints through bounded thread-safe circular ring buffers storing ready-to-transmit key material.
+
+\subsubsection{Client Dual Ephemeral Key Pool}
+For every active hybrid key-exchange group, the client maintains a dedicated {\tt ComboKeyRing} containing pre-allocated {\tt ClientKeyShare} slots:
+\begin{itemize}
+    \item Classical private key handle ({\tt EVP\_PKEY*}) and pre-serialized wire public key buffer ({\tt ec\_pub}, raw 32\,B for X25519 or DER SPKI for SecP256r1/SecP384r1);
+    \item Post-quantum KEM public key ({\tt kem\_pk}) and secret key ({\tt kem\_sk}) buffers generated via {\tt OQS\_KEM\_keypair()}.
+\end{itemize}
+At startup, {\tt key\_pool\_init()} pre-warms all slots before launching a detached background replenishment thread blocked on a POSIX condition variable. During a handshake, {\tt key\_pool\_pop()} locks only the target group's ring mutex, removes the slot at {\tt head} in $O(1)$ time, decrements occupancy, signals the background worker via {\tt pthread\_cond\_signal()}, and releases the mutex. If a burst exhausts the ring, the caller falls back transparently to synchronous inline keypair generation and increments the miss counter. During benchmarking, the client auto-sizes capacity to $N_{\text{modes}} \times (R + W) + 32$ spare slots per group so all measured runs avoid mid-batch refill contention and isolate steady-state hit performance. Immediately after Phase~B finishes, {\tt client\_key\_share\_free()} frees the classical {\tt EVP\_PKEY}, wipes the PQC secret key via {\tt OQS\_MEM\_secure\_free()}, and zeroes all lengths.
+
+\subsubsection{Server Idle-Window Classical Pool}
+On the server side, hybrid encapsulation requires a fresh classical ephemeral keypair per connection (while KEM encapsulation takes only the client's public key). Launching the server with {\tt --precompute} pre-populates a per-group classical ring buffer (default capacity 1{,}024 shares per group). To prevent background generation from stealing CPU cycles from active client connections on low-core servers, the server worker thread tracks a monotonic {\tt g\_last\_activity\_ms} atomic timestamp. Normal background replenishment executes only after {\tt IDLE\_REFILL\_DELAY\_MS} = 500\,ms of inactivity and yields immediately if new traffic arrives while occupancy exceeds the low watermark ($\min(\text{cap}/2,\,32)$). If occupancy drops below that watermark, urgent replenishment triggers regardless of traffic so the server never starves.
+
+\subsection{Boot-Time Hardware Profiler and Dynamic Load Telemetry}
+Once at process startup, {\tt host\_profile\_init()} constructs a singleton {\tt HostProfile} struct accessed with zero heap allocation on every handshake. Static fields capture:
+\begin{itemize}
+    \item {\it Virtualization status:} First reads {\tt /sys/class/dmi/id/sys\_vendor} and matches case-insensitively against known hypervisor signatures (e.g., {\tt Amazon EC2}, {\tt KVM}, {\tt QEMU}, {\tt VMware}, {\tt Xen}, {\tt Google}, {\tt Microsoft Corporation}); falls back to scanning {\tt /proc/cpuinfo} for the {\tt hypervisor} CPU flag.
+    \item {\it Core topology and SIMD flags:} Queries {\tt sysconf(\_SC\_NPROCESSORS\_ONLN)} for logical cores, detects physical core count, and probes CPUID leaf~7 for AVX2 and AVX-512 support.
+    \item {\it Signaling baseline:} Calibrates inter-thread condition-variable ping-pong latency ({\tt sync\_overhead\_ns}) during initialization.
+\end{itemize}
+
+To address the static-only limitation of~\cite{harithasa_icoin2027}, {\tt telemetry\_refresh\_dynamic()} adds rate-limited live load monitoring. At most once every 100\,ms (guarded by monotonic timestamp comparison), it samples the 1-minute system load average, computes {\tt load\_per\_core = load\_1min / logical\_cores}, and sets {\tt is\_congested = 1} when {\tt load\_per\_core} $\ge 0.80$.
+
+\subsection{Hardware- and Load-Aware Adaptive Dispatch Switch}
+During Phase~B, {\tt adaptive\_dispatch()} evaluates five prioritized rules directly over the immutable {\tt HostProfile}, cached load state, and active {\tt AlgoCombo} descriptor (Table~\ref{tab:dispatch_rules}). Every rule corresponds to a single integer or floating-point comparison, keeping dispatch overhead negligible relative to cryptographic execution.
+
+\begin{table}[t]
+\centering
+\caption{Live Adaptive Dispatch Rules Implemented in {\tt src/dispatcher.c}}
+\label{tab:dispatch_rules}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\columnwidth}{c p{2.75cm} c X}
+\toprule
+{\bfseries Pri.} & {\bfseries Condition} & {\bfseries Route} & {\bfseries Rationale} \\
+\midrule
+1 & Non-hybrid profile & SEQ & Single primitive; nothing to overlap. \\
+\addlinespace[1.5pt]
+2 & {\tt logical\_cores} $\le 1$, or ({\tt is\_virtualized} $\land$ {\tt logical\_cores} $\le 2$) & SEQ & Avoids vCPU preemption and SMT contention on constrained hosts. \\
+\addlinespace[1.5pt]
+3 & {\tt is\_congested} $\lor$ {\tt load\_per\_core} $\ge 0.80$ & SEQ & Dynamic backoff when background CPU contention saturates cores. \\
+\addlinespace[1.5pt]
+4 & X25519 + ML-KEM-768 & SEQ & Lightweight compute ($\approx$0.10\,ms) is shorter than pthread coordination cost. \\
+\addlinespace[1.5pt]
+5 & {\tt logical\_cores} $\ge 2$ (remaining hybrid groups) & PAR & Parallel overlap reduces Phase~B critical path on multi-core bare metal. \\
+\addlinespace[1.5pt]
+--- & Default fallback & SEQ & Safe baseline for unclassified configurations. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Note an intentional refinement relative to the preliminary heuristic matrix in~\cite{harithasa_icoin2027}: in the live engine, Rule~2 unconditionally routes 2-vCPU virtualized hosts to sequential execution to avoid cloud tail spikes, while Rule~3 provides runtime contention backoff. The workload and load cutoffs represent heuristic engineering thresholds evaluated on our testbeds; Section~\ref{sec:discussion} examines how empirical Phase~B measurements refine the boundary between Rules~4 and~5 (notably for SecP256r1+ML-KEM-768).
+
+\subsection{Core-Pinned Parallel Engine and Key Combiner}
+When a handshake selects {\tt ROUTE\_PARALLEL}, the client dispatches classical ECDH derivation to Core~0 and post-quantum KEM decapsulation to a persistent pre-warmed worker thread pinned to Core~1 via {\tt pthread\_setaffinity\_np()}. Because ECDH and KEM decapsulation operate on disjoint inputs, no intermediate synchronization occurs until both outputs are ready. Both sequential and parallel routes then invoke the identical RFC~9954 combiner path: concatenating the raw ECDH shared secret and KEM shared secret into IKM and executing a single HKDF-SHA256 derivation (via OpenSSL EVP) using a domain-separation {\tt info} label specific to the hybrid group to produce a 32-byte session secret. (The implementation also supports BLAKE3 derivation for ablation, though all reported measurements use SHA-256.)
+
+\section{Experimental Methodology}
+\label{sec:method}
+
+\subsection{Hardware Testbeds and Network Topologies}
+We evaluate the framework across three physical machines spanning four experimental deployment topologies:
+\begin{itemize}
+    \item {\it Bare-Metal Workstation ({\tt fedora}):} 6 physical cores / 12 logical threads (x86\_64, AVX2), 16\,GB DDR4 RAM, Fedora Linux (kernel 6.x), bare metal ({\tt is\_virtualized = 0}), wired Gigabit Ethernet. Serves as the primary client in LAN, relay, and WAN experiments.
+    \item {\it Laptop Server ({\tt pharsyde}):} 4-core Intel i5 CPU, Arch Linux, bare metal. Serves as the peer Wire~V2 server on the lab network (connected wirelessly to the shared lab access point during the physical LAN run) and via a Tailscale regional relay path.
+    \item {\it Cloud Virtual Machine (AWS EC2 {\tt t3.small}):} 2 vCPUs (Intel Xeon Platinum, two SMT threads sharing one physical core), 2\,GB RAM, AWS Nitro (KVM, {\tt is\_virtualized = 1}), Ubuntu~22.04 LTS, {\tt T3 Unlimited} mode. Acts both as a trans-Pacific WAN server and as a virtualized client host for cross-platform tail-latency analysis.
+\end{itemize}
+
+Software builds use GCC ({\tt -O3 -std=c11 -pthread}), OpenSSL~3.0.x (3.3+ where required by {\tt liboqs}), and Open Quantum Safe {\tt liboqs}~\cite{liboqs} with AVX2 optimizations. Three network regimes characterize how client cryptographic savings translate to full handshake duration:
+\begin{enumerate}
+    \item {\it Physical Lab LAN ({\tt fedora\_lan\_pharsyde2}):} Direct local IPv4 routing ({\tt 192.168.0.0/23}) from wired {\tt fedora} to wireless {\tt pharsyde} inside the same building ($n = 2{,}500$ measured handshakes per suite and mode).
+    \item {\it Regional Relay Overlay ({\tt fedora\_to\_pharsyde}):} Traffic routed through Tailscale's Tokyo DERP relay ($\approx$30.4\,ms RTT, representing a metro/regional edge link; 5 batches $\times$ 50 runs = 250 pooled handshakes per mode).
+    \item {\it Trans-Pacific Cloud WAN ({\tt fedora\_to\_ec2}):} {\tt fedora} in Osaka communicating with AWS EC2 across the Pacific ($\approx$185.2\,ms baseline RTT; 5 counterbalanced interleaved AB/BA batches $\times$ 50 runs = 250 pooled handshakes per mode).
+\end{enumerate}
+
+\subsection{Evaluated Groups, Wire Payloads, and Key-Pool RAM}
+Table~\ref{tab:wire_ram} lists the five evaluated hybrid key-exchange groups alongside their exact Wire~V2 serialized message sizes, IPv4 TCP segment counts (1{,}460-byte MSS), and raw client dual-pool key material footprint at 32 slots per group.
+
+\begin{table*}[t]
+\centering
+\caption{Evaluated Hybrid Key-Exchange Groups: Wire~V2 Payload Sizes, TCP {\tt initcwnd} Fit, and Client Dual-Pool RAM (32 Slots/Group)}
+\label{tab:wire_ram}
+\renewcommand{\arraystretch}{1.16}
+\begin{tabular}{l c rrr rr rr r}
+\toprule
+{\bfseries Hybrid Key-Exchange Group} & {\bfseries NIST} & {\bfseries EC pk} & {\bfseries KEM pk} & {\bfseries KEM ct} & {\bfseries CH Wire} & {\bfseries SH+Fin} & {\bfseries Segs/Flight} & {\bfseries Flights} & {\bfseries 32-Slot RAM} \\
+ & {\bfseries Level} & {\bfseries (B)} & {\bfseries (B)} & {\bfseries (B)} & {\bfseries (B)} & {\bfseries (B)} & {\bfseries (CH / SH)} & {\bfseries (initcwnd=10)} & {\bfseries (KB)} \\
+\midrule
+X25519 + ML-KEM-768       & 3 & 32  & 1{,}184  & 1{,}088  & 1{,}236  & 1{,}184  & 1 / 1   & 1 RTT & 113.0 \\
+SecP256r1 + ML-KEM-768    & 3 & 91  & 1{,}184  & 1{,}088  & 1{,}295  & 1{,}243  & 1 / 1   & 1 RTT & 114.8 \\
+SecP384r1 + ML-KEM-1024   & 5 & 120 & 1{,}568  & 1{,}568  & 1{,}708  & 1{,}752  & 2 / 2   & 1 RTT & 151.8 \\
+SecP384r1 + FrodoKEM-1344 & 5 & 120 & 21{,}520 & 21{,}632 & 21{,}660 & 21{,}816 & 15 / 15 & 3 RTT & 2{,}022.8 \\
+SecP384r1 + BIKE-L5       & 5 & 120 & 5{,}122  & 5{,}154  & 5{,}262  & 5{,}338  & 4 / 4   & 1 RTT & 679.2 \\
+\midrule
+{\bfseries Total (All 5 Groups)} & -- & -- & -- & -- & -- & -- & -- & -- & {\bfseries 3{,}081.6 (3.01\,MB)} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Four of the five groups fit comfortably within Linux's 10-segment TCP {\tt initcwnd} ($\approx$14.6\,KB), completing in 1~RTT. FrodoKEM-1344-AES requires 15 TCP segments in each direction (21{,}660\,B {\it ClientHello} and 21{,}816\,B {\it ServerHello}+{\it ServerFinished}), triggering additional congestion-window round trips on both flights. In contrast, memory requirements for pre-computation are modest: storing 32 complete paired ephemeral shares for every single hybrid group simultaneously consumes only 3.01\,MB of raw key material (EC public key, KEM public key, and KEM secret key; excluding minor fixed struct metadata and OpenSSL {\tt EVP\_PKEY} handles). Even a capacity of 256 slots per group remains under 25\,MB.
+
+\subsection{Execution Strategies and Statistical Protocol}
+Each benchmark run executes three live modes:
+\begin{enumerate}
+    \item {\tt Strict\_Sequential}: classical ECDH followed serially by PQC KEM on a single thread.
+    \item {\tt Strict\_Parallel}: ECDH on Core~0 concurrent with PQC KEM on Core~1.
+    \item {\tt Adaptive\_Switch}: live execution calling {\tt adaptive\_dispatch()} before each handshake.
+\end{enumerate}
+Baseline runs disable key pooling on both client and server (inline generation on every handshake). Pre-computed runs enable the client dual key pool ({\tt bench\_e2e --precompute}) and server classical pool ({\tt server --precompute}). All runs discard 5 untimed warmup handshakes per suite and mode, use {\tt CLOCK\_MONOTONIC} nanosecond timestamps, and log per-handshake CSV records separating Phase~A ($T_{\text{CH}}$), Phase~B ($T_{\text{post}}$), wire/server transit ($T_{\text{wire}} = T_{\text{total}} - T_{\text{CH}} - T_{\text{post}}$), total handshake time ($T_{\text{total}}$), selected route, and pool hit status.
+
+Because network and OS scheduling latencies exhibit strong right skew, relying solely on means and parametric $t$-tests can misrepresent typical performance. Our analysis script ({\tt analysis/calc\_pvalues.py}) therefore reports:
+\begin{itemize}
+    \item {\it Central tendency and dispersion:} median ($P_{50}$), interquartile range ($\text{IQR} = P_{75} - P_{25}$), mean $\pm$ SD, coefficient of variation ($\text{CV}\% = 100 \times \text{SD}/\text{Mean}$), $P_{95}$, $P_{99}$, and tail-to-median ratio ($P_{99}/P_{50}$).
+    \item {\it Hypothesis tests:} two-sided Mann--Whitney~U (MWU) test with exact tie correction and continuity correction as the primary non-parametric test, alongside Welch's unequal-variance $t$-test as a parametric cross-check.
+    \item {\it Effect size:} Cliff's $\delta = 2U_1/(n_1 n_2) - 1 \in [-1, +1]$, where positive values indicate that Baseline is slower than Proposed. We apply Romano's magnitude thresholds: negligible ($|\delta| < 0.147$), small ($< 0.33$), medium ($< 0.474$), and large ($\ge 0.474$).
+    \item {\it Multi-batch confidence intervals:} for interleaved 5-batch WAN and relay experiments, two-sided 95\% Student-$t$ confidence intervals ($t_{0.975,\,4} = 2.776$) across batch medians.
+\end{itemize}
+
+\section{Experimental Results and Analysis}
+\label{sec:results}
+
+\subsection{Phase A: Key-Share Preparation Acceleration}
+Table~\ref{tab:phase_a} and Fig.~\ref{fig:phase_a} isolate Phase~A key-share preparation and {\it ClientHello} transmission on the bare-metal {\tt fedora} client over the physical LAN ($n = 2{,}500$ handshakes per mode). Inline generation scales steeply with security level and algebraic structure, rising from 0.110\,ms for X25519+ML-KEM-768 to 1.347\,ms for FrodoKEM-1344 and 1.536\,ms for BIKE-L5.
+
+\begin{table*}[t]
+\centering
+\caption{Phase~A ({\it ClientHello} Key-Share Preparation) Latency: Inline Baseline vs. Dual Ephemeral Key Pool ($n = 2{,}500$, {\tt fedora\_lan\_pharsyde2})}
+\label{tab:phase_a}
+\renewcommand{\arraystretch}{1.16}
+\begin{tabular}{l ccc ccc r c c}
+\toprule
+\multirow{2}{*}{{\bfseries Hybrid Key-Exchange Group}} & \multicolumn{3}{c}{{\bfseries Inline Baseline (ms)}} & \multicolumn{3}{c}{{\bfseries Dual Key Pool (ms)}} & {\bfseries Speedup} & {\bfseries MWU} & {\bfseries Cliff's $\delta$} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7}
+ & $P_{50}$ & {\bfseries Mean $\pm$ SD} & $P_{99}$ & $P_{50}$ & {\bfseries Mean $\pm$ SD} & $P_{99}$ & {\bfseries ($P_{50}$ Cut)} & {\bfseries $p$-value} & {\bfseries (Effect)} \\
+\midrule
+X25519 + ML-KEM-768       & 0.110 & 0.119 $\pm$ 0.046 & 0.344 & 0.016 & 0.017 $\pm$ 0.008 & 0.048 & 6.8$\times$ (85.2\%)  & $< 10^{-16}$ & $+1.00$ (large) \\
+SecP256r1 + ML-KEM-768    & 0.156 & 0.171 $\pm$ 0.072 & 0.498 & 0.020 & 0.022 $\pm$ 0.011 & 0.075 & 7.8$\times$ (87.2\%)  & $< 10^{-16}$ & $+1.00$ (large) \\
+SecP384r1 + ML-KEM-1024   & 0.297 & 0.312 $\pm$ 0.066 & 0.618 & 0.022 & 0.023 $\pm$ 0.010 & 0.065 & 13.7$\times$ (92.7\%) & $< 10^{-16}$ & $+1.00$ (large) \\
+SecP384r1 + FrodoKEM-1344 & 1.347 & 1.361 $\pm$ 0.078 & 1.750 & 0.028 & 0.030 $\pm$ 0.011 & 0.076 & 48.3$\times$ (97.9\%) & $< 10^{-16}$ & $+1.00$ (large) \\
+SecP384r1 + BIKE-L5       & 1.536 & 1.568 $\pm$ 0.148 & 2.134 & 0.024 & 0.026 $\pm$ 0.010 & 0.066 & 64.1$\times$ (98.4\%) & $< 10^{-16}$ & $+1.00$ (large) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\Figure[t!](topskip=0pt, botskip=0pt, midskip=10pt)[width=0.98\columnwidth]{figures/access_phase_a_keypool.pdf}{Phase~A ({\it ClientHello} key-share preparation) median latency comparing inline generation against the asynchronous Dual Ephemeral Key Pool across $n = 2{,}500$ handshakes per group.\label{fig:phase_a}}
+
+Pre-computation collapses Phase~A to a nearly flat 16--28\,$\mu$s range across every algorithm, dominated by copying the serialized public key into the TCP socket buffer rather than cryptographic math. Speedups reach 6.8$\times$ (85.2\% reduction) on X25519+ML-KEM-768, 13.7$\times$ (92.7\%) on SecP384r1+ML-KEM-1024, 48.3$\times$ (97.9\%) on FrodoKEM-1344, and 64.1$\times$ (98.4\%) on BIKE-L5. Every comparison exhibits complete distribution separation (Cliff's $\delta = +1.00$, MWU and Welch $p < 10^{-16}$), and $P_{99}$ preparation latency stays below 0.076\,ms even for FrodoKEM-1344 (down from 1.750\,ms).
+
+\subsection{Client Crypto Critical Path and Adaptive Switch Validation}
+Combining Phase~A and Phase~B isolates total local client-side key-exchange processing latency without network transit noise. Table~\ref{tab:client_crypto} and Fig.~\ref{fig:client_crypto} compare Baseline Sequential (no pool), Strict Parallel + Key Pool, and the live Adaptive Switch + Key Pool across all $n = 2{,}500$ handshakes.
+
+\begin{table*}[t]
+\centering
+\caption{Local Client-Side Key-Exchange Processing Latency (Phase~A + Phase~B, ms, $n = 2{,}500$, {\tt fedora\_lan\_pharsyde2})}
+\label{tab:client_crypto}
+\renewcommand{\arraystretch}{1.16}
+\begin{tabular}{l cc ccc ccc cc}
+\toprule
+\multirow{2}{*}{{\bfseries Hybrid Key-Exchange Group}} & \multicolumn{2}{c}{{\bfseries Baseline Seq (No Pool)}} & \multicolumn{3}{c}{{\bfseries Strict Parallel + Pool}} & \multicolumn{3}{c}{{\bfseries Adaptive Switch + Pool}} & {\bfseries MWU} & {\bfseries Cliff's $\delta$} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-6} \cmidrule(lr){7-9}
+ & $P_{50}$ (IQR) & {\bfseries Ph.~B} & $P_{50}$ (IQR) & {\bfseries Ph.~B} & {\bfseries Cut} & $P_{50}$ (IQR) & {\bfseries Ph.~B} & {\bfseries Cut} & {\bfseries $p$ (Adapt.)} & {\bfseries (Adapt.)} \\
+\midrule
+X25519 + ML-KEM-768       & 0.215 (0.027) & 0.102 & 0.192 (0.045) & 0.175 & 10.6\% & {\bfseries 0.120} (0.018) & 0.103 & {\bfseries 44.0\%} & $< 10^{-16}$ & $+0.85$ (large) \\
+SecP256r1 + ML-KEM-768    & 0.369 (0.040) & 0.207 & {\bfseries 0.244} (0.031) & 0.222 & {\bfseries 33.8\%} & 0.245 (0.031) & 0.222 & 33.6\% & $< 10^{-16}$ & $+0.83$ (large) \\
+SecP384r1 + ML-KEM-1024   & 1.068 (0.048) & 0.767 & 0.802 (0.039) & 0.779 & 24.9\% & {\bfseries 0.801} (0.038) & 0.778 & {\bfseries 25.0\%} & $< 10^{-16}$ & $+0.91$ (large) \\
+SecP384r1 + FrodoKEM-1344 & 3.444 (0.090) & 2.094 & 1.611 (0.046) & 1.579 & 53.2\% & {\bfseries 1.609} (0.045) & 1.579 & {\bfseries 53.3\%} & $< 10^{-16}$ & $+1.00$ (large) \\
+SecP384r1 + BIKE-L5       & 6.477 (0.233) & 4.937 & {\bfseries 4.491} (0.137) & 4.466 & {\bfseries 30.7\%} & 4.495 (0.155) & 4.468 & 30.6\% & $< 10^{-16}$ & $+0.99$ (large) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\Figure[t!](topskip=0pt, botskip=0pt, midskip=10pt)[width=0.98\columnwidth]{figures/access_client_crypto.pdf}{Local client-side key-exchange processing latency ($P_{50}$ of Phase~A + Phase~B, $n = 2{,}500$). Badges show percentage reductions achieved by Adaptive Switch + Dual Key Pool over Baseline Sequential.\label{fig:client_crypto}}
+
+Three findings stand out from Table~\ref{tab:client_crypto}:
+\begin{enumerate}
+    \item {\it Significant client-side gains across every group:} With live Adaptive Switch + Key Pool active, all five groups achieve statistically significant reductions ($p < 10^{-16}$, large Cliff's $\delta$ of $+0.83$ to $+1.00$). FrodoKEM-1344 experiences the highest relative gain, dropping from 3.444\,ms to 1.609\,ms ($-53.3\%$, 2.14$\times$ speedup). BIKE-L5 delivers the largest absolute client saving, dropping 1.982\,ms (from 6.477\,ms to 4.495\,ms, $-30.6\%$, 1.44$\times$).
+    \item {\it Direct validation of adaptive routing:} On X25519+ML-KEM-768, forcing {\tt Strict\_Parallel} slows Phase~B by 71\% (from 0.102\,ms to 0.175\,ms; MWU $p < 10^{-16}$, $\delta = -0.77$), eroding the Phase~A pooling win so net reduction falls to just 10.6\%. The live {\tt Adaptive\_Switch} triggers Rule~4, keeps Phase~B sequential (0.103\,ms), preserves the full Phase~A pool gain, and cuts total client processing by 44.0\% (0.215\,ms $\to$ 0.120\,ms, 1.79$\times$ speedup).
+    \item {\it Asymmetry-bounded Phase~B parallelism:} Fig.~\ref{fig:timeline_frodo} illustrates the exact operation-level timeline for SecP384r1+FrodoKEM-1344 using individual phase medians (summed to 3{,}442\,$\mu$s baseline vs. 1{,}607\,$\mu$s proposed, 2.14$\times$). Because SecP384r1 derivation ($\approx$0.55\,ms) runs completely beneath FrodoKEM-1344 decapsulation ($\approx$1.55\,ms) on Core~0 and Core~1, Phase~B drops from 2.094\,ms to 1.579\,ms ($-0.515$\,ms, $\delta = +0.98$). Likewise, BIKE-L5 Phase~B drops from 4.937\,ms to 4.468\,ms ($-0.469$\,ms, $\delta = +0.90$). In contrast, SecP384r1+ML-KEM-1024 and SecP256r1+ML-KEM-768 pair a slower classical curve with a fast lattice decapsulation ($\le$0.05\,ms), leaving little work to hide; Phase~B rises slightly by 11--15\,$\mu$s under parallel dispatch (Rule~5) even though Phase~A pooling still delivers net reductions of 25.0\% and 33.6\%, respectively.
+\end{enumerate}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/access_timeline_frodokem.pdf}
+\caption{Client operation-level timeline for SecP384r1 + FrodoKEM-1344 derived from {\tt fedora\_lan\_pharsyde2} individual phase medians ($3{,}442\,\mu\text{s} \to 1{,}607\,\mu\text{s}$, $2.14\times$ speedup). Dual key pooling collapses S1 to 28\,$\mu$s, while core-pinned parallel execution hides SecP384r1 derivation behind FrodoKEM-1344 decapsulation.}
+\label{fig:timeline_frodo}
+\end{figure*}
+
+\subsection{Physical LAN End-to-End Handshake Performance}
+Table~\ref{tab:lan_e2e} presents complete Wire~V2 end-to-end handshake latency (including TCP flight transit and server processing) between the wired {\tt fedora} client and wireless {\tt pharsyde} server ($n = 2{,}500$ handshakes per mode), together with dispersion metrics ($P_{95}$, $P_{99}$, CV\%, $P_{99}/P_{50}$). Fig.~\ref{fig:lan_e2e} visualizes median and IQR spreads for the three NIST Level~5 groups.
+
+\begin{table*}[t]
+\centering
+\caption{Physical LAN End-to-End Handshake Latency ({\it With Wire}, ms, $n = 2{,}500$, {\tt fedora\_lan\_pharsyde2})}
+\label{tab:lan_e2e}
+\renewcommand{\arraystretch}{1.15}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l l cc ccc cc r cc}
+\toprule
+{\bfseries Key-Exchange Group} & {\bfseries Mode} & $P_{50}$ {\bfseries (IQR)} & {\bfseries Mean $\pm$ SD} & $P_{95}$ & $P_{99}$ & {\bfseries CV\%} & {\bfseries $P_{99}/P_{50}$} & {\bfseries Wire $P_{50}$} & {\bfseries $\Delta P_{50}$ (\%)} & {\bfseries MWU $p$ / Welch $p$} & {\bfseries Cliff's $\delta$} \\
+\midrule
+\multirow{3}{*}{X25519 + ML-KEM-768}
+ & Base Seq    & 3.575 (1.842) & 4.235 $\pm$ 2.566 & 8.100  & 15.712 & 60.6 & 4.40$\times$ & 3.351 & -- & -- & -- \\
+ & Par + Pool  & 3.836 (2.430) & 4.938 $\pm$ 4.158 & 12.453 & 22.322 & 84.2 & 5.82$\times$ & 3.637 & $-0.261$ ($-7.3\%$) & 0.0166 / $7.49\times10^{-13}$ & $-0.04$ (neg) \\
+ & Adapt + Pool& 3.554 (2.036) & 4.882 $\pm$ 4.399 & 12.618 & 24.714 & 90.1 & 6.95$\times$ & 3.411 & $+0.021$ ($+0.6\%$) & 0.2004 / $2.43\times10^{-10}$ & $-0.02$ (neg) \\
+\midrule
+\multirow{3}{*}{SecP256r1 + ML-KEM-768}
+ & Base Seq    & 3.869 (1.982) & 4.436 $\pm$ 1.981 & 7.481  & 11.386 & 44.7 & 2.94$\times$ & 3.470 & -- & -- & -- \\
+ & Par + Pool  & 3.717 (2.160) & 4.672 $\pm$ 3.276 & 10.273 & 16.694 & 70.1 & 4.49$\times$ & 3.455 & $+0.152$ ($+3.9\%$) & $1.92\times10^{-7}$ / 0.0021 & $+0.09$ (neg) \\
+ & Adapt + Pool& 4.338 (2.474) & 5.307 $\pm$ 4.262 & 11.986 & 23.643 & 80.3 & 5.45$\times$ & 4.084 & $-0.469$ ($-12.1\%$) & $2.93\times10^{-4}$ / $<10^{-16}$ & $-0.06$ (neg) \\
+\midrule
+\multirow{3}{*}{SecP384r1 + ML-KEM-1024}
+ & Base Seq    & 6.489 (1.841) & 6.999 $\pm$ 2.446 & 11.200 & 15.615 & 35.0 & 2.41$\times$ & 5.393 & -- & -- & -- \\
+ & Par + Pool  & 5.791 (2.495) & 7.395 $\pm$ 5.491 & 16.177 & 30.396 & 74.2 & 5.25$\times$ & 4.969 & $+0.698$ ($+10.8\%$) & $<10^{-16}$ / $9.77\times10^{-4}$ & $+0.18$ (sma) \\
+ & Adapt + Pool& 7.021 (3.003) & 8.239 $\pm$ 4.898 & 15.564 & 27.531 & 59.5 & 3.92$\times$ & 6.184 & $-0.532$ ($-8.2\%$) & $<10^{-16}$ / $<10^{-16}$ & $-0.15$ (sma) \\
+\midrule
+\multirow{3}{*}{SecP384r1 + FrodoKEM-1344}
+ & Base Seq    & 25.114 (7.041) & 25.731 $\pm$ 6.017  & 35.396 & 46.288 & 23.4 & 1.84$\times$ & 21.657 & -- & -- & -- \\
+ & Par + Pool  & 22.144 (9.295) & 25.378 $\pm$ 13.023 & 49.655 & 77.824 & 51.3 & 3.51$\times$ & 20.500 & $+2.970$ ($+11.8\%$) & $<10^{-16}$ / 0.2191 & $+0.23$ (sma) \\
+ & Adapt + Pool& {\bfseries 21.984} (8.603) & 24.299 $\pm$ 10.706 & 43.345 & 70.547 & 44.1 & 3.21$\times$ & 20.341 & {\bfseries $+3.130$ ($+12.5\%$)} & $<10^{-16}$ / $5.92\times10^{-9}$ & $+0.26$ (sma) \\
+\midrule
+\multirow{3}{*}{SecP384r1 + BIKE-L5}
+ & Base Seq    & 13.648 (1.949) & 14.216 $\pm$ 2.981 & 18.481 & 24.450 & 21.0 & 1.79$\times$ & 7.072 & -- & -- & -- \\
+ & Par + Pool  & {\bfseries 10.302} (1.937) & 11.093 $\pm$ 3.117 & 16.067 & 24.013 & 28.1 & 2.33$\times$ & 5.732 & {\bfseries $+3.346$ ($+24.5\%$)} & $<10^{-16}$ / $<10^{-16}$ & $+0.77$ (large) \\
+ & Adapt + Pool& 10.699 (2.006) & 11.267 $\pm$ 2.739 & 14.946 & 21.464 & 24.3 & 2.01$\times$ & 6.154 & $+2.949$ ($+21.6\%$) & $<10^{-16}$ / $<10^{-16}$ & $+0.76$ (large) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\Figure[t!](topskip=0pt, botskip=0pt, midskip=10pt)[width=0.98\columnwidth]{figures/access_lan_e2e.pdf}{Physical LAN end-to-end handshake latency ($P_{50}$ with IQR error bars, $n = 2{,}500$) for NIST Level~5 groups between wired {\tt fedora} and wireless {\tt pharsyde}.\label{fig:lan_e2e}}
+
+On the two compute-heavy fallback groups, combined client and server optimization achieves substantial, statistically decisive end-to-end gains even over a noisy wireless hop:
+\begin{itemize}
+    \item {\it SecP384r1 + BIKE-L5:} Median total latency drops from 13.648\,ms to 10.302\,ms under Strict Parallel + Pool ($-3.346$\,ms, $-24.5\%$, 1.32$\times$, Cliff's $\delta = +0.77$ [large]) and to 10.699\,ms under Adaptive + Pool ($-2.949$\,ms, $-21.6\%$, $\delta = +0.76$). Notice that {\tt Wire $P_{50}$} itself drops from 7.072\,ms to 5.732\,ms ($-1.340$\,ms, $\delta = +0.42$ [medium]) because {\tt ./server --precompute} removes SecP384r1 keypair generation from the server's {\it ServerHello} path on {\tt pharsyde}. Under Adaptive + Pool, $P_{99}$ also falls from 24.450\,ms to 21.464\,ms ($-12.2\%$).
+    \item {\it SecP384r1 + FrodoKEM-1344:} Median total latency drops from 25.114\,ms to 21.984\,ms under Adaptive + Pool ($-3.130$\,ms, $-12.5\%$, MWU $p < 10^{-16}$, Welch $p = 5.92\times10^{-9}$, $\delta = +0.26$) and to 22.144\,ms under Strict Parallel + Pool ($-2.970$\,ms, $-11.8\%$, MWU $p < 10^{-16}$). Notably, a handful of wireless retransmissions during the pre-computed Strict Parallel block pushed maximum latency to 146.3\,ms (SD = 13.0\,ms), inflating Welch's $t$-test to $p = 0.2191$ despite a clear 2.97\,ms median shift. This validates using Mann--Whitney~U and Cliff's $\delta$ alongside parametric tests when evaluating real network links.
+    \item {\it Effect of wireless jitter on lightweight groups:} Because {\tt pharsyde} used lab Wi-Fi rather than wired Ethernet, {\tt Wire $P_{50}$} for sub-millisecond ML-KEM groups averaged 3.4--6.2\,ms with IQRs of 1.8--3.0\,ms and CV values of 41\%--93\%. Because baseline and pre-computed blocks ran sequentially in separate sessions, transient shifts in ambient wireless contention ($\pm$0.4--0.8\,ms) exceeded the 0.10--0.27\,ms client savings on X25519+ML-KEM-768, SecP256r1+ML-KEM-768, and SecP384r1+ML-KEM-1024 (producing negligible effect sizes, $|\delta| \le 0.18$). By contrast, when Wi-Fi noise was slightly quieter during the Strict Parallel ML-KEM-1024 run ({\tt Wire} 4.969\,ms vs. 5.393\,ms), end-to-end latency fell 10.8\% (6.489\,ms $\to$ 5.791\,ms, $p < 10^{-16}$).
+\end{itemize}
+
+\subsection{Multi-Regime Network Scaling and Cloud Virtualization}
+Table~\ref{tab:multi_regime} and Fig.~\ref{fig:multi_regime} examine how the same optimization translates across three physical network distances, obeying Amdahl's Law.
+
+\begin{table*}[t]
+\centering
+\caption{Multi-Regime End-to-End Scaling Across Network Distances ({\it Client Crypto} and {\it Total With Wire} $P_{50}$, ms)}
+\label{tab:multi_regime}
+\renewcommand{\arraystretch}{1.15}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l l ccc ccc r}
+\toprule
+\multirow{2}{*}{{\bfseries Network Regime}} & \multirow{2}{*}{{\bfseries Key-Exchange Group}} & \multicolumn{3}{c}{{\bfseries Client Crypto $P_{50}$ (ms)}} & \multicolumn{3}{c}{{\bfseries End-to-End Total $P_{50}$ (ms)}} & {\bfseries E2E $\Delta$} \\
+\cmidrule(lr){3-5} \cmidrule(lr){6-8}
+ & & {\bfseries Base Seq} & {\bfseries Par+Pool} & {\bfseries Cut} & {\bfseries Base Seq} & {\bfseries Par+Pool} & {\bfseries 95\% Batch CI} & {\bfseries (ms / \%)} \\
+\midrule
+Physical LAN ($n=2{,}500$)      & FrodoKEM-1344 & 3.444 & 1.611 & 53.2\% & 25.11 & 22.14 & --$^*$ & $-2.97$ ($-11.8\%$) \\
+Physical LAN ($n=2{,}500$)      & BIKE-L5       & 6.477 & 4.491 & 30.7\% & 13.65 & 10.30 & --$^*$ & $-3.35$ ($-24.5\%$) \\
+\midrule
+Regional Relay ($\approx$30.4\,ms) & FrodoKEM-1344 & 3.488 & 1.632 & 53.2\% & 93.09 & 92.34 & $\pm$5.49 & $-0.75$ ($-0.8\%$) \\
+Regional Relay ($\approx$30.4\,ms) & BIKE-L5       & 6.550 & 4.467 & 31.8\% & 35.46 & 34.87 & $\pm$0.10 & $-0.59$ ($-1.7\%$) \\
+\midrule
+Trans-Pacific WAN ($\approx$185.2\,ms) & FrodoKEM-1344 & 3.540 & 1.665 & 53.0\% & 563.16 & 561.44 & $\pm$0.12 & $-1.72$ ($-0.3\%$) \\
+Trans-Pacific WAN ($\approx$185.2\,ms) & BIKE-L5       & 6.536 & 4.479 & 31.5\% & 193.38 & 191.37 & $\pm$0.05 & $-2.01$ ($-1.0\%$) \\
+\bottomrule
+\multicolumn{9}{l}{\footnotesize $^*$Physical LAN reports pooled $n = 2{,}500$ MWU significance ($p < 10^{-16}$) rather than 5-batch CIs (Table~\ref{tab:lan_e2e}). WAN {\tt Adaptive\_Switch+Pool}: 561.33\,ms (FrodoKEM), 191.36\,ms (BIKE-L5).}
+\end{tabular}%
+}
+\end{table*}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/access_multi_regime.pdf}
+\caption{End-to-end handshake latency ($P_{50}$, log scale) across Physical LAN, Regional Relay ($\approx$30.4\,ms RTT), and Trans-Pacific WAN ($\approx$185.2\,ms RTT) comparing Baseline Sequential against Strict Parallel + Key Pool.}
+\label{fig:multi_regime}
+\end{figure*}
+
+Client cryptographic savings remain nearly invariant across all three deployments: FrodoKEM-1344 drops 53.0\%--53.2\% and BIKE-L5 drops 30.7\%--31.8\% regardless of link distance. Over the trans-Pacific AWS link (185.2\,ms fiber RTT, 5 interleaved AB/BA batches with tight $\pm$0.05--0.12\,ms 95\% Student-$t$ CIs), the client-side savings transfer nearly 1:1 into deterministic wall-clock reductions of $-2.01$\,ms on BIKE-L5 (193.38\,ms $\to$ 191.37\,ms; Adaptive + Pool 191.36\,ms $\pm$ 0.03\,ms) and $-1.72$\,ms on FrodoKEM-1344 (563.16\,ms $\to$ 561.44\,ms; Adaptive + Pool 561.33\,ms $\pm$ 0.06\,ms). Equally revealing is the transport-layer step jump on FrodoKEM-1344: exceeding the 14.6\,KB TCP {\tt initcwnd} adds roughly two extra RTTs, turning 30.4\,ms into 93.1\,ms on the regional relay and 185.2\,ms into 563.2\,ms across the Pacific (3.0$\times$ wire amplification vs. BIKE-L5's 1-RTT 193.4\,ms).
+
+Finally, Table~\ref{tab:ec2_local} summarizes local client-side key-exchange processing latency on the virtualized 2-vCPU AWS EC2 {\tt t3.small} instance from our cloud baseline evaluation ($n = 1{,}000$)~\cite{harithasa_icoin2027}, illustrating why Rule~2 of the live adaptive dispatcher routes small VMs sequentially for lightweight and medium groups.
+
+\begin{table}[t]
+\centering
+\caption{Virtualized 2-vCPU AWS EC2 {\tt t3.small} Local Client-Side Processing Latency (ms, Inline, $n = 1{,}000$~\cite{harithasa_icoin2027})}
+\label{tab:ec2_local}
+\renewcommand{\arraystretch}{1.14}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{l ccc ccc r}
+\toprule
+\multirow{2}{*}{{\bfseries Key-Exchange Group}} & \multicolumn{3}{c}{{\bfseries Sequential}} & \multicolumn{3}{c}{{\bfseries Parallel}} & {\bfseries $P_{99}$ $\Delta$} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7}
+ & {\bfseries Mean} & $P_{50}$ & $P_{99}$ & {\bfseries Mean} & $P_{50}$ & $P_{99}$ & {\bfseries (\%)} \\
+\midrule
+X25519 + ML-KEM-768       & {\bfseries 0.48} & {\bfseries 0.44} & {\bfseries 0.99}  & 0.59 & 0.50 & 2.07  & $+109.1\%$ \\
+SecP256r1 + ML-KEM-768    & {\bfseries 0.99} & {\bfseries 0.83} & {\bfseries 2.50}  & 1.03 & 0.90 & 2.55  & $+2.0\%$ \\
+SecP384r1 + ML-KEM-1024   & {\bfseries 3.03} & {\bfseries 2.93} & {\bfseries 5.18}  & 3.25 & 3.01 & 5.83  & $+12.5\%$ \\
+SecP384r1 + FrodoKEM-1344 & 10.19 & 9.43  & {\bfseries 17.15} & {\bfseries 9.96}  & {\bfseries 9.31}  & 17.54 & $+2.3\%$ \\
+SecP384r1 + BIKE-L5       & 13.53 & 11.72 & 34.75 & {\bfseries 11.62} & {\bfseries 10.87} & {\bfseries 20.39} & {\bfseries $-41.3\%$} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+On two SMT hyperthreads sharing a single physical core, naive parallelization more than doubles X25519+ML-KEM-768 $P_{99}$ tail latency (0.99\,ms $\to$ 2.07\,ms, $+109.1\%$) and slows mean latency across all three ML-KEM groups. Conversely, BIKE-L5 still shows a 41.3\% $P_{99}$ reduction (34.75\,ms $\to$ 20.39\,ms) when parallelized, demonstrating a subtle trade-off: our conservative live Rule~2 eliminates tail spikes on light/medium groups inside small VMs, whereas an aggressive override for BIKE-L5 alone recovers large tail gains if hypervisor contention permits.
+
+\section{Discussion, Security, and Limitations}
+\label{sec:discussion}
+
+\subsection{Security and Forward Secrecy of Ephemeral Key Pools}
+Pre-computed key shares must not weaken TLS~1.3 forward secrecy or introduce cross-session key reuse. Our implementation enforces three safeguards: (1) each slot is popped at most once under a per-group mutex, preventing reuse across concurrent threads or connections; (2) {\tt client\_key\_share\_free()} invokes {\tt OQS\_MEM\_secure\_free()} to overwrite PQC secret keys immediately after Phase~B, preventing dead-store elimination; and (3) pool destruction on shutdown zeroes all remaining unpopped slots. One operational nuance remains: an adversary who compromises process memory or obtains a core dump can expose unused shares currently residing in RAM for the duration of their residence window (seconds to minutes depending on connection rate). Operators should bound slot capacity (e.g., 32 slots per group, 3.01\,MB total) and apply periodic key-age expiration (TTL eviction) alongside OS memory-locking ({\tt mlock}) in high-assurance deployments.
+
+\subsection{Deployment Applicability Across Network Regimes}
+Although intercontinental connections between a client and distant origin incur 100--200\,ms of fiber propagation delay, modern TLS~1.3 handshakes predominantly terminate over far shorter links. CDN and edge anycast PoPs place TLS termination 2--12\,ms from end users, while intra-datacenter zero-trust microservice meshes (mTLS) operate below 0.5\,ms RTT. Across those regimes, eliminating 2.0--3.35\,ms of cryptographic stall translates directly to 12\%--30\% faster connection setup. Even across a 185\,ms Pacific link, collapsing Phase~A from 1.54\,ms to 0.024\,ms frees the client thread immediately when browsers or API gateways open dozens of parallel connections.
+
+\subsection{Refining Dispatch Thresholds from Measured Asymmetry}
+The {\tt fedora\_lan\_pharsyde2} Phase~B measurements refine an important design insight. On bare metal, parallel Phase~B slows X25519+ML-KEM-768 by 73\,$\mu$s (justifying Rule~4), speeds up FrodoKEM-1344 by 515\,$\mu$s and BIKE-L5 by 469\,$\mu$s (justifying Rule~5), and adds 11--15\,$\mu$s on SecP256r1+ML-KEM-768 and SecP384r1+ML-KEM-1024 because the PQC component finishes before thread wakeup overhead clears. Comparing the boot-calibrated {\tt sync\_overhead\_ns} against each primitive's isolated cost ratio ($\min(T_{\text{EC}}, T_{\text{KEM}}) > T_{\text{sync}}$) would allow future versions of Rule~4 to replace hardcoded group names with a self-calibrating cutoff.
+
+\subsection{Limitations}
+Three scope boundaries apply to our findings. First, Wire~V2 isolates hybrid key exchange and HMAC key confirmation without full X.509 certificate chains, post-quantum signature verification (ML-DSA or Falcon), or record-layer encryption. Total TLS~1.3 connection times in production will include those additional operations. Second, the physical LAN experiment ran from a wired desktop to a wireless laptop, introducing $\approx$2\,ms IQR ambient Wi-Fi jitter that obscured sub-millisecond end-to-end deltas on the three ML-KEM groups; wired-to-wired Ethernet testing would isolate those smaller gains cleanly. Third, our server benchmarks exercised single-client sequential connections; evaluating high-concurrency multi-tenant servers where pool refill contends with hundreds of simultaneous handshakes remains important follow-on work.
+
+\section{Conclusion and Future Work}
+\label{sec:conclusion}
+This article presented an end-to-end two-phase optimization framework for hybrid post-quantum TLS~1.3 key exchange combining asynchronous dual ephemeral key pooling with hardware- and load-aware adaptive parallel execution. Pre-computing paired classical and post-quantum key shares reduces Phase~A preparation latency by 6.8$\times$ to 64.1$\times$ ($p < 10^{-16}$, Cliff's $\delta = +1.00$) while consuming only 3.01\,MB of raw key material for 32 slots across all five NIST Level~3 and Level~5 groups. When paired with the live {\tt Adaptive\_Switch} engine, local client-side key-exchange processing drops by 25.0\%--53.3\% across every evaluated group (reaching 2.14$\times$ on FrodoKEM-1344 and 1.79$\times$ on X25519+ML-KEM-768 after avoiding a 71\% Phase~B pthread regression). Across a physical LAN ($n = 2{,}500$), combined client and server pooling cuts median end-to-end handshake latency by 24.5\% ($-3.35$\,ms, $\delta = +0.77$) on BIKE-L5 and 12.5\% ($-3.13$\,ms, $p < 10^{-16}$) on FrodoKEM-1344, while transferring deterministic 1.7--2.0\,ms reductions onto a 185\,ms trans-Pacific cloud link.
+
+Future work proceeds along three directions: (1) integrating the dual key pool and self-calibrating adaptive dispatcher into a full TLS~1.3 stack (e.g., OpenSSL provider or s2n-tls) including post-quantum {\it CertificateVerify} signatures (ML-DSA and Falcon); (2) conducting wired-to-wired multi-client throughput and saturation stress tests on 16--64 core servers to quantify optimal idle-window pool sizing and refill backoff; and (3) enforcing TTL-based key-share expiration and {\tt mlock} protection to harden key pools against memory-disclosure threats.
+
+\section*{Acknowledgment}
+This work was supported by JSPS KAKENHI Grant Number 25K03113.
+
+\begin{thebibliography}{22}
+
+\bibitem{harithasa_icoin2027}
+P.~Harithasa and N.~Kamiyama, ``A parallel execution framework with hardware-aware adaptive dispatch for hybrid post-quantum cryptography,'' in \emph{Proc. Int. Conf. Inf. Netw. (ICOIN)}, 2027, accepted.
+
+\bibitem{mosca2018}
+M.~Mosca, ``Cybersecurity in an era with quantum computers: Will we be ready?'' \emph{IEEE Security Privacy}, vol.~16, no.~5, pp.~38--41, Sep./Oct. 2018.
+
+\bibitem{nist2024}
+National Institute of Standards and Technology, ``Module-lattice-based key-encapsulation mechanism standard,'' U.S. Dept. Commerce, Gaithersburg, MD, USA, FIPS PUB~203, Aug. 2024.
+
+\bibitem{rfc9954}
+D.~Stebila, S.~Fluhrer, and S.~Gueron, ``Hybrid key exchange in TLS~1.3,'' RFC~9954, RFC Editor, Jul. 2026.
+
+\bibitem{giacon2018}
+F.~Giacon, F.~Heuer, and B.~Poettering, ``KEM combiners,'' in \emph{Proc. Int. Conf. Pract. Theory Public-Key Cryptogr. (PKC)}, LNCS~10769, Springer, Mar. 2018, pp.~159--189.
+
+\bibitem{cnsa2}
+National Security Agency, ``Commercial National Security Algorithm Suite~2.0 (CNSA~2.0) cybersecurity advisory,'' NSA, Fort Meade, MD, USA, Tech. Rep., Sep. 2022.
+
+\bibitem{bsi_tr02102}
+Federal Office for Information Security (BSI), ``Cryptographic mechanisms: Recommendations and key lengths,'' BSI Tech. Guideline TR-02102-1, Version~2024-1, 2024.
+
+\bibitem{anssi_pqc}
+National Cybersecurity Agency of France (ANSSI), ``ANSSI views on the post-quantum transition,'' Sci. Advisory Rep., Dec. 2022.
+
+\bibitem{frodokem_spec}
+E.~Alkim, J.~W.~Bos, L.~Ducas, K.~Easterbrook, B.~LaMacchia, P.~Longa, I.~Mironov, M.~Naehrig, V.~Nikolaenko, C.~Peikert, A.~Raghunathan, and D.~Stebila, ``FrodoKEM: Learning with errors key encapsulation,'' Algorithm Spec. Supporting Doc., 2023.
+
+\bibitem{nistir8545}
+G.~Alagic \emph{et~al.}, ``Status report on the fourth round of the NIST post-quantum cryptography standardization process,'' Nat. Inst. Stand. Technol., Gaithersburg, MD, USA, NISTIR~8545, Mar. 2025.
+
+\bibitem{paquin2020}
+C.~Paquin, D.~Stebila, and G.~Tamvada, ``Benchmarking post-quantum cryptography in TLS,'' in \emph{Proc. 11th Int. Conf. Post-Quantum Cryptogr. (PQCrypto)}, LNCS~12100, Springer, 2020, pp.~72--91.
+
+\bibitem{sikeridis2020}
+D.~Sikeridis, P.~Kampanakis, and M.~Devetsikiotis, ``Assessing the overhead of post-quantum cryptography in TLS~1.3 and SSH,'' in \emph{Proc. 16th Int. Conf. Emerg. Netw. EXperiments Technol. (CoNEXT)}, ACM, 2020, pp.~149--156.
+
+\bibitem{heterogeneous2025}
+M.~Abbasi, F.~Cardoso, P.~V\'{a}z, J.~Silva, and P.~Martins, ``A practical performance benchmark of post-quantum cryptography across heterogeneous computing environments,'' \emph{Cryptography}, vol.~9, no.~2, p.~32, May 2025.
+
+\bibitem{rfc6928}
+J.~Chu, N.~Dukkipati, Y.~Cheng, and M.~Mathis, ``Increasing TCP's initial window,'' RFC~6928, RFC Editor, Apr. 2013.
+
+\bibitem{gomez2026}
+A.~G\'{o}mez-Cambronero \emph{et~al.}, ``Client-side preparation overheads in post-quantum TLS~1.3 handshakes,'' Tech. Rep., 2026.
+
+\bibitem{batch_tls}
+K.~Jang, S.~Han, S.~Han, S.~Moon, and K.~Park, ``SSLShader: Cheap SSL acceleration with commodity processors,'' in \emph{Proc. 8th USENIX Symp. Netw. Syst. Design Implement. (NSDI)}, 2011, pp.~1--14.
+
+\bibitem{liboqs}
+Open Quantum Safe Project, ``liboqs: C library for quantum-resistant cryptographic algorithms,'' 2024. [Online]. Available: https://openquantumsafe.org/
+
+\bibitem{xavier2013}
+M.~G.~Xavier, M.~V.~Neves, F.~D.~Rossi, T.~C.~Ferreto, T.~Lange, and C.~A.~F.~De~Rose, ``Performance evaluation of container-based virtualization for high performance computing environments,'' in \emph{Proc. 21st Euromicro Int. Conf. Parallel, Distrib., Netw.-Based Process. (PDP)}, Feb. 2013, pp.~233--240.
+
+\bibitem{fitzgibbon2024}
+G.~Fitzgibbon and C.~Ottaviani, ``Constrained device performance benchmarking with the implementation of post-quantum cryptography,'' \emph{Cryptography}, vol.~8, no.~2, p.~21, May 2024.
+
+\bibitem{hpc_sched}
+E.~Jeannot, G.~Mercier, and F.~Tessier, ``Process placement in multicore clusters: Algorithmic issues and practical techniques,'' \emph{IEEE Trans. Parallel Distrib. Syst.}, vol.~25, no.~4, pp.~993--1002, Apr. 2014.
+
+\bibitem{db_sched}
+I.~Pandis, P.~T\"{o}z\"{u}n, R.~Johnson, and A.~Ailamaki, ``PLP: Page latch-free shared-everything OLTP,'' \emph{Proc. VLDB Endow.}, vol.~4, no.~10, pp.~610--621, Jul. 2011.
+
+\end{thebibliography}
+
+% -------------------------------------------------------------------------
+% AUTHOR BIOGRAPHIES (Mandatory for IEEE Access)
+% To add headshots, replace IEEEbiographynophoto with:
+%   \begin{IEEEbiography}[{\includegraphics[width=1in,height=1.25in,clip,keepaspectratio]{author1.eps}}]{Pranav Harithasa}
+% Photo specs: 1 in x 1.25 in, minimum 300 dpi, EPS/PDF/TIFF format.
+% -------------------------------------------------------------------------
+
+\begin{IEEEbiographynophoto}{Pranav Harithasa}
+received the [B.E./B.Tech.] degree in [FIELD] from [UNIVERSITY], [CITY, COUNTRY], in [YEAR]. He is currently pursuing the M.E. degree with the Graduate School of Information Science and Engineering, Ritsumeikan University, Ibaraki, Osaka, Japan. His research interests include post-quantum cryptography, TLS~1.3 performance optimization, and network security in cloud and heterogeneous computing environments.
+\end{IEEEbiographynophoto}
+
+\begin{IEEEbiographynophoto}{Noriaki Kamiyama} (Senior Member, IEEE)
+received the M.E. and Ph.D. degrees in communications engineering from Osaka University, Osaka, Japan, in 1994 and 1996, respectively. From 1996 to 1997, he was a Visiting Scholar with the University of Southern California, Los Angeles, CA, USA. From 1997 to 2017, he was with NTT Laboratories, Japan. From 2017 to 2021, he was a Professor with the Faculty of Engineering, Fukuoka University, Fukuoka, Japan. Since April 2021, he has been a Professor with the College of Information Science and Engineering, Ritsumeikan University, Ibaraki, Osaka, Japan. His research interests include computer networks, traffic engineering, content delivery, and network security.
+\end{IEEEbiographynophoto}
+
+\EOD
+
+\end{document}

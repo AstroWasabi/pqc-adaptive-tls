@@ -33,3 +33,4 @@ venv/
 env/
 fig*.png
 fig*.pdf
+paper_ieee_access/figures/*.png
