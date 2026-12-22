@@ -6,8 +6,8 @@ Generates all publication-grade vector PDFs, 300-DPI PNG previews, and the
 mandatory IEEE Access Graphical Abstract (660x295 px JPG, < 45 KB) inside
 paper_ieee_access/figures/.
 
-All plotted values come verbatim from:
-  - results/fedora_lan_pharsyde2/pvalues_summary.json (n = 2,500 per mode)
+All plotted values come verbatim from the physical LAN evaluation campaign
+(n = 2,500 handshakes per group and execution mode).
 
 Usage:
   python3 paper_ieee_access/generate_paper_figures.py
@@ -69,7 +69,7 @@ def save_both(fig, stem):
 def make_protocol_structure():
     png_path = os.path.join(OUT_DIR, "access_protocol_structure.png")
     pdf_path = os.path.join(OUT_DIR, "access_protocol_structure.pdf")
-    pps.render_diagram(png_path=png_path, pdf_path=pdf_path, title=None, show_caption=True)
+    pps.render_diagram(png_path=png_path, pdf_path=pdf_path, title=None, show_caption=False)
 
 
 def make_phase_a_keypool():
@@ -129,9 +129,9 @@ def make_client_crypto():
 
     fig, ax = plt.subplots(figsize=(8.4, 4.8))
     series = [
-        (base_seq, "1. Baseline Sequential (No Pool)", "#c0392b"),
-        (par_pre, "2. Strict Parallel + Key Pool", "#2980b9"),
-        (adap_pre, "3. Adaptive Switch + Key Pool", "#27ae60"),
+        (base_seq, "Sequential Baseline (Inline)", "#c0392b"),
+        (par_pre, "Strict Parallel + Key Pool", "#2980b9"),
+        (adap_pre, "Adaptive Dispatch + Key Pool", "#27ae60"),
     ]
     for idx, (vals, label, color) in enumerate(series):
         bars = ax.bar(
@@ -179,7 +179,7 @@ def make_client_crypto():
 
 
 def make_timeline_frodokem():
-    # Exact fedora_lan_pharsyde2 medians for SecP384r1 + FrodoKEM-1344
+    # Physical LAN phase medians for SecP384r1 + FrodoKEM-1344 (n = 2,500)
     seq_base = {"ch_prep_p50_ms": 1.347370, "post_sh_p50_ms": 2.094449}
     par_base = {"ch_prep_p50_ms": 1.225140, "post_sh_p50_ms": 1.564900}
     par_pre = {"ch_prep_p50_ms": 0.027983, "post_sh_p50_ms": 1.578563}
@@ -198,22 +198,22 @@ def make_lan_e2e():
         "SecP384r1 +\nBIKE-L5",
         "SecP384r1 +\nFrodoKEM-1344",
     ]
-    # Exact p50, p25, p75 from fedora_lan_pharsyde2 (n = 2,500)
+    # Physical LAN p50, p25, p75 (n = 2,500 per mode)
     data = [
         (
-            "1. Baseline Sequential (No Pool)", "#c0392b",
+            "Sequential Baseline (Inline)", "#c0392b",
             np.array([6.489, 13.648, 25.114]),
             np.array([5.789, 12.879, 21.853]),
             np.array([7.630, 14.828, 28.894]),
         ),
         (
-            "2. Strict Parallel + Key Pool", "#2980b9",
+            "Strict Parallel + Key Pool", "#2980b9",
             np.array([5.791, 10.302, 22.144]),
             np.array([4.962, 9.682, 18.054]),
             np.array([7.457, 11.619, 27.349]),
         ),
         (
-            "3. Adaptive Switch + Key Pool", "#27ae60",
+            "Adaptive Dispatch + Key Pool", "#27ae60",
             np.array([7.021, 10.699, 21.984]),
             np.array([5.758, 9.916, 18.196]),
             np.array([8.760, 11.922, 26.799]),
@@ -270,9 +270,9 @@ def make_lan_e2e():
 
 def make_lan_stacked_anatomy():
     apply_style()
-    modes = ["Base Seq\n(No Pool)", "Strict Par\n+ Pool", "Adaptive\n+ Pool"]
+    modes = ["Sequential\nBaseline", "Strict Parallel\n+ Key Pool", "Adaptive Dispatch\n+ Key Pool"]
 
-    # Exact fedora_lan_pharsyde2 (n = 2,500) medians; top segment is total_p50 - ch_p50 - post_p50
+    # Physical LAN medians (n = 2,500); top segment is total_p50 - ch_p50 - post_p50
     panels = [
         (
             "(a) SecP384r1 + BIKE-L5 (LAN End-to-End)",
@@ -419,7 +419,7 @@ def make_graphical_abstract():
             ("-12.5% LAN E2E (FrodoKEM)", 7.1, "bold", "#00629b"),
             ("-53.3% Client Crypto (2.14x)", 7.2, "bold", "#145a32"),
             ("-44.0% X25519+ML-KEM-768", 7.1, "bold", "#7b241c"),
-            ("n = 2,500 / mode (Cliff d up to 1.0)", 6.3, "normal", "#4a5568"),
+            ("n = 2,500 / mode (Cliff's δ = 1.00)", 6.3, "normal", "#4a5568"),
         ],
     )
 

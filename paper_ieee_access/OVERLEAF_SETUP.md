@@ -33,7 +33,6 @@ Because *IEEE Access* requires its proprietary `ieeeaccess.cls`, `spotcolor.sty`
   ```
   - Dimensions: **1 in $\times$ 1.25 in** (25.4 mm $\times$ 31.75 mm)
   - Resolution: **minimum 300 dpi** (EPS, PDF, or TIFF)
-- **Check Citation `[15]` (`gomez2026`):** Verify full author list, venue/DOI, or publication details for Gómez-Cambronero et al. (referenced in `c_dispatch/include/key_pool.h`) before final submission.
 
 ---
 
