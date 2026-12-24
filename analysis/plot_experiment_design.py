@@ -8,22 +8,30 @@ matching the visual style of analysis/plot_protocol_structure.py.
 Outputs:
   - docs/figures/fig_exp_fig1_testbed.{png,pdf}
   - docs/figures/fig_exp_fig2_blocked_vs_interleaved.{png,pdf}
+  - docs/figures/fig_exp_fig3_analysis_pipeline.{png,pdf}
 
 Usage:
   python3 analysis/plot_experiment_design.py --fig all
   python3 analysis/plot_experiment_design.py --fig 1
   python3 analysis/plot_experiment_design.py --fig 2 --out-dir docs/figures
+  python3 analysis/plot_experiment_design.py --fig 3 --results-dir results/lan_wireless_interleaved
 ===========================================================================
 """
 
 import argparse
 import os
+import sys
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Patch, Rectangle
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+import analyze_interleaved as ai
 
 
 def add_box(ax, x, y, w, h, fc, ec="#111111", lw=1.1, r=0.14, z=2, ls="-"):
@@ -469,10 +477,202 @@ def render_fig2_design_comparison(png_path, pdf_path):
     plt.close(fig)
 
 
+def render_fig3_analysis_pipeline(results_dir, png_path, pdf_path):
+    plt.rcParams.update({
+        "font.family": "serif",
+        "font.serif": ["Times New Roman", "Times", "DejaVu Serif"],
+        "figure.facecolor": "#ffffff",
+        "axes.facecolor": "#ffffff",
+    })
+
+    paths = ai.find_csvs([results_dir])
+    if not paths:
+        raise FileNotFoundError(f"No interleaved raw CSVs found in {results_dir}")
+    data, order, _, n_rows = ai.load_rows(paths)
+    ai._ORDER.update(order)
+    res = ai.analyse(data, ["total"], seed=12345, resamples=10000)
+
+    n_batches = len({b for c in data.values() for a in c.values() for b in a})
+    n_arms = len({a for c in data.values() for a in c})
+    rounds_per_batch = int(round(n_rows / (n_batches * n_arms * len(data)))) if n_batches and n_arms and data else 0
+
+    fig = plt.figure(figsize=(12.4, 7.6))
+    gs = fig.add_gridspec(2, 2, height_ratios=[0.78, 1.55], hspace=0.34, wspace=0.30,
+                          left=0.145, right=0.975, top=0.895, bottom=0.115)
+
+    fig.suptitle(
+        "Figure 3: Batch-Level Statistical Pipeline & Empirical Noise-Floor Verification",
+        fontsize=13.5, fontweight="bold", color="#111111", y=0.972,
+    )
+    fig.text(
+        0.5, 0.928,
+        f"Data: {os.path.basename(os.path.normpath(results_dir))}  •  {n_batches} batches × {rounds_per_batch} rounds × {n_arms} arms = {n_rows:,} measured handshakes",
+        ha="center", va="center", fontsize=8.9, style="italic", color="#4b5563",
+    )
+
+    # ── Top Panel: 5-Stage Statistical Pipeline Flowchart ─────────────────
+    ax_flow = fig.add_subplot(gs[0, :])
+    ax_flow.set_xlim(0, 15.6)
+    ax_flow.set_ylim(0, 2.55)
+    ax_flow.axis("off")
+
+    steps = [
+        ("1. Raw Shuffled Rounds", f"{n_batches} batches × {rounds_per_batch} rounds\n× {n_arms} arms (per-hs CSV)", "#e5e7eb", "#374151"),
+        ("2. Per-Batch Medians", "Med_{b,a} for b = 1..10\n(batch = indep. replicate)", "#e3f2fd", "#00629b"),
+        ("3. Paired Contrasts", "Δ_b = Med_{b,arm} − Med_{b,base}\n(cancels drift per batch)", "#fff3e0", "#c05621"),
+        ("4. Batch Inference", "95% t-CI & bootstrap CI;\n$2^{10}$ sign-flip $p$ + Holm", "#f3e5f5", "#6a1b9a"),
+        ("5. Noise-Floor Gate", "$|\\bar{\\Delta}| > |\\overline{\\mathrm{null}}| + t_{\\mathrm{half}}$,\n$p_{\\mathrm{Holm}} < 0.05$, $0 \\notin \\mathrm{CI}$", "#d8f3dc", "#1e8449"),
+    ]
+    bw, bh, gap = 2.72, 1.56, 0.42
+    x_start = 0.16
+    y0 = 0.48
+    for i, (title, body, fc, ec) in enumerate(steps):
+        x = x_start + i * (bw + gap)
+        add_box(ax_flow, x, y0, bw, bh, fc=fc, ec=ec, lw=1.2, r=0.14, z=2)
+        ax_flow.text(x + bw / 2, y0 + bh * 0.72, title, ha="center", va="center",
+                     fontsize=8.2, fontweight="bold", color="#111111", zorder=3)
+        ax_flow.plot([x + 0.18, x + bw - 0.18], [y0 + bh * 0.52, y0 + bh * 0.52],
+                     color=ec, lw=0.7, alpha=0.55, zorder=3)
+        ax_flow.text(x + bw / 2, y0 + bh * 0.27, body, ha="center", va="center",
+                     fontsize=6.9, color="#1f2937", zorder=3)
+        if i < len(steps) - 1:
+            add_arrow(ax_flow, x + bw + 0.04, y0 + bh / 2, x + bw + gap - 0.04, y0 + bh / 2,
+                      color="#334155", lw=1.5)
+
+    ax_flow.text(0.16, 2.26, "Batch-Level Inference Workflow (eliminates pseudo-replication of serially correlated handshakes)",
+                 ha="left", va="center", fontsize=8.8, fontweight="bold", color="#1e293b")
+
+    # ── Bottom Subplots: 10-Batch Paired Differences vs Noise Floor ───────
+    panels = [
+        (
+            gs[1, 0],
+            "(a) Standardized ML-KEM Hybrids  (End-to-End Δ_b, ms)",
+            [
+                ("Hybrid: X25519 + ML-KEM-768", "X25519 +\nML-KEM-768"),
+                ("Hybrid: SecP256r1 + ML-KEM-768", "SecP256r1 +\nML-KEM-768"),
+                ("Hybrid: SecP384r1 + ML-KEM-1024", "SecP384r1 +\nML-KEM-1024"),
+            ],
+            (-2.05, 0.55),
+        ),
+        (
+            gs[1, 1],
+            "(b) Conservative Level-5 Fallbacks  (End-to-End Δ_b, ms)",
+            [
+                ("Hybrid: SecP384r1 + FrodoKEM-1344", "SecP384r1 +\nFrodoKEM-1344"),
+                ("Hybrid: SecP384r1 + BIKE-L5", "SecP384r1 +\nBIKE-L5"),
+            ],
+            (-3.75, 0.72),
+        ),
+    ]
+
+    rng = np.random.default_rng(2026)
+
+    for slot, title, combos, xlim in panels:
+        ax = fig.add_subplot(slot)
+        y_positions = np.arange(len(combos))[::-1].astype(float)
+
+        ax.axvline(0.0, color="#64748b", lw=1.0, ls="--", zorder=1)
+
+        for yi, (key, label) in zip(y_positions, combos):
+            dc = data[key]
+            r_tot = res[key]["vs_base"]["total"]
+            nf = res[key]["noise_floor"]["total"]
+            floor = nf["floor_abs_ms"]
+
+            # Shaded empirical noise-floor band centered at 0 for this suite row
+            ax.add_patch(Rectangle(
+                (-floor, yi - 0.36), 2 * floor, 0.72,
+                facecolor="#cbd5e1", edgecolor="#94a3b8", lw=0.75, alpha=0.55, zorder=1,
+            ))
+
+            # Per-batch paired median differences
+            _, null_ser = ai.contrast_series(dc, {"null": 1, "base": -1}, "total")
+            _, full_ser = ai.contrast_series(dc, {"full_ada": 1, "base": -1}, "total")
+
+            # Individual batch dots
+            j_null = rng.uniform(-0.14, 0.14, size=len(null_ser))
+            j_full = rng.uniform(-0.14, 0.14, size=len(full_ser))
+            ax.scatter(null_ser, yi + j_null, s=26, color="#64748b", alpha=0.75,
+                       edgecolor="#1e293b", lw=0.45, zorder=3,
+                       label="null − base (10 batches)" if (yi == y_positions[0] and slot == gs[1, 0]) else None)
+            ax.scatter(full_ser, yi + j_full, s=30, color="#27ae60", alpha=0.80,
+                       edgecolor="#145a32", lw=0.45, zorder=4,
+                       label="full_ada − base (10 batches)" if (yi == y_positions[0] and slot == gs[1, 0]) else None)
+
+            # Batch mean diamond + 95% t-CI
+            st_full = next(row for row in r_tot if row["arm"] == "full_ada")
+            st_null = next(row for row in r_tot if row["arm"] == "null")
+
+            ax.errorbar(
+                st_null["mean"], yi,
+                xerr=[[st_null["mean"] - st_null["t_lo"]], [st_null["t_hi"] - st_null["mean"]]],
+                fmt="D", ms=5.5, color="#334155", ecolor="#334155", elinewidth=1.4, capsize=3.5, zorder=5,
+                label="Mean ± 95% t-CI (null)" if (yi == y_positions[0] and slot == gs[1, 0]) else None,
+            )
+            ax.errorbar(
+                st_full["mean"], yi,
+                xerr=[[st_full["mean"] - st_full["t_lo"]], [st_full["t_hi"] - st_full["mean"]]],
+                fmt="D", ms=6.2, color="#145a32", ecolor="#145a32", elinewidth=1.8, capsize=4.0, zorder=6,
+                label="Mean ± 95% t-CI (full_ada)" if (yi == y_positions[0] and slot == gs[1, 0]) else None,
+            )
+
+            # Annotate exact mean & rel% clearly above the cluster
+            ax.text(
+                st_full["mean"], yi + 0.28,
+                f"{st_full['mean']:+.2f} ms ({st_full['rel_pct']:+.1f}%)\np_Holm = {st_full['p_holm']:.3f}",
+                ha="center", va="bottom", fontsize=7.0, fontweight="bold", color="#145a32",
+                bbox=dict(boxstyle="round,pad=0.16", fc="#ecfdf5", ec="#1e8449", lw=0.65),
+                zorder=7,
+            )
+            ax.text(
+                0.0, yi - 0.38,
+                f"±{floor:.2f} ms floor",
+                ha="center", va="top", fontsize=6.4, color="#475569", zorder=5,
+            )
+
+        ax.set_yticks(y_positions)
+        ax.set_yticklabels([lbl for _, lbl in combos], fontsize=8.3, fontweight="bold")
+        ax.set_ylim(-0.62, len(combos) - 0.30)
+        ax.set_xlim(*xlim)
+        ax.set_xlabel("Paired Batch Median Difference, Δ_b = arm − base (ms; negative = faster)",
+                      fontsize=8.2, fontweight="bold", labelpad=6)
+        ax.set_title(title, loc="left", fontsize=9.8, fontweight="bold", color="#111111", pad=8)
+        ax.grid(axis="x", color="#e2e8f0", ls=":", lw=0.75)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+
+    # Global legend
+    handles, labels = [], []
+    for ax in fig.axes[1:]:
+        h, l = ax.get_legend_handles_labels()
+        handles.extend(h)
+        labels.extend(l)
+    handles.append(Patch(facecolor="#cbd5e1", edgecolor="#94a3b8", lw=0.75, alpha=0.6,
+                         label="Empirical noise-floor band ($\\pm[|\\overline{\\mathrm{null}}| + t_{\\mathrm{half}}]$)"))
+    labels.append("Empirical noise-floor band ($\\pm[|\\overline{\\mathrm{null}}| + t_{\\mathrm{half}}]$)")
+
+    fig.legend(
+        handles, labels, loc="lower center", ncol=5,
+        frameon=True, facecolor="#f8fafc", edgecolor="#cbd5e1",
+        fontsize=7.3, handlelength=1.4, columnspacing=1.1,
+        bbox_to_anchor=(0.5, 0.012),
+    )
+
+    if png_path:
+        fig.savefig(png_path, dpi=300, bbox_inches="tight")
+        print(f"[✔] Saved PNG -> {png_path}")
+    if pdf_path:
+        fig.savefig(pdf_path, bbox_inches="tight")
+        print(f"[✔] Saved PDF -> {pdf_path}")
+    plt.close(fig)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Generate experiment-design diagrams.")
-    parser.add_argument("--fig", choices=["1", "2", "all"], default="all",
+    parser.add_argument("--fig", choices=["1", "2", "3", "all"], default="all",
                         help="Which figure(s) to generate (default: all)")
+    parser.add_argument("--results-dir", default="results/lan_wireless_interleaved",
+                        help="Interleaved results directory for Figure 3")
     parser.add_argument("--out-dir", default="docs/figures", help="Output directory")
     args = parser.parse_args()
 
@@ -486,6 +686,12 @@ def main():
         render_fig2_design_comparison(
             png_path=os.path.join(args.out_dir, "fig_exp_fig2_blocked_vs_interleaved.png"),
             pdf_path=os.path.join(args.out_dir, "fig_exp_fig2_blocked_vs_interleaved.pdf"),
+        )
+    if args.fig in ("3", "all"):
+        render_fig3_analysis_pipeline(
+            results_dir=args.results_dir,
+            png_path=os.path.join(args.out_dir, "fig_exp_fig3_analysis_pipeline.png"),
+            pdf_path=os.path.join(args.out_dir, "fig_exp_fig3_analysis_pipeline.pdf"),
         )
 
 
