@@ -1,0 +1,72 @@
+date_utc: 2026-12-24T04:59:48Z
+git_rev: 9fd819658237728a4b591d71229a67ea598bcbb4
+git_branch: feat/interleaved-ablation-bench
+uname: Linux fedora 6.19.14-108.fc42.x86_64 #1 SMP PREEMPT_DYNAMIC Thu May 21 18:06:59 UTC 2026 x86_64 GNU/Linux
+route_to_server_dev: eno1
+--- ip route get 192.168.1.93
+192.168.1.93 dev eno1 src 192.168.1.9 uid 1001 
+    cache 
+--- lscpu
+Architecture:                            x86_64
+CPU op-mode(s):                          32-bit, 64-bit
+Address sizes:                           39 bits physical, 48 bits virtual
+Byte Order:                              Little Endian
+CPU(s):                                  12
+On-line CPU(s) list:                     0-11
+Vendor ID:                               GenuineIntel
+Model name:                              Intel(R) Core(TM) i5-10505 CPU @ 3.20GHz
+CPU family:                              6
+Model:                                   165
+Thread(s) per core:                      2
+Core(s) per socket:                      6
+Socket(s):                               1
+Stepping:                                3
+CPU(s) scaling MHz:                      84%
+CPU max MHz:                             4600.0000
+CPU min MHz:                             800.0000
+BogoMIPS:                                6399.96
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid mpx rdseed adx smap clflushopt intel_pt xsaveopt xsavec xgetbv1 xsaves dtherm ida arat pln pts hwp hwp_notify hwp_act_window hwp_epp vnmi md_clear flush_l1d arch_capabilities
+Virtualization:                          VT-x
+L1d cache:                               192 KiB (6 instances)
+L1i cache:                               192 KiB (6 instances)
+L2 cache:                                1.5 MiB (6 instances)
+L3 cache:                                12 MiB (1 instance)
+NUMA node(s):                            1
+NUMA node0 CPU(s):                       0-11
+Vulnerability Gather data sampling:      Mitigation; Microcode
+Vulnerability Ghostwrite:                Not affected
+Vulnerability Indirect target selection: Mitigation; Aligned branch/return thunks
+Vulnerability Itlb multihit:             KVM: Mitigation: Split huge pages
+Vulnerability L1tf:                      Not affected
+Vulnerability Mds:                       Not affected
+Vulnerability Meltdown:                  Not affected
+Vulnerability Mmio stale data:           Mitigation; Clear CPU buffers; SMT vulnerable
+Vulnerability Old microcode:             Not affected
+Vulnerability Reg file data sampling:    Not affected
+Vulnerability Retbleed:                  Mitigation; Enhanced IBRS
+Vulnerability Spec rstack overflow:      Not affected
+Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl
+Vulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+Vulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI SW loop, KVM SW loop
+Vulnerability Srbds:                     Mitigation; Microcode
+Vulnerability Tsa:                       Not affected
+Vulnerability Tsx async abort:           Not affected
+Vulnerability Vmscape:                   Mitigation; IBPB before exit to userspace
+--- lscpu -e (CPU/core/SMT-sibling map)
+CPU NODE SOCKET CORE L1d:L1i:L2:L3 ONLINE    MAXMHZ   MINMHZ       MHZ
+  0    0      0    0 0:0:0:0          yes 4600.0000 800.0000 4445.7368
+  1    0      0    1 1:1:1:0          yes 4600.0000 800.0000 4300.8042
+  2    0      0    2 2:2:2:0          yes 4600.0000 800.0000 4332.8408
+  3    0      0    3 3:3:3:0          yes 4600.0000 800.0000 4398.8618
+  4    0      0    4 4:4:4:0          yes 4600.0000 800.0000 4298.7290
+  5    0      0    5 5:5:5:0          yes 4600.0000 800.0000 4499.0518
+  6    0      0    0 0:0:0:0          yes 4600.0000 800.0000 4481.5518
+  7    0      0    1 1:1:1:0          yes 4600.0000 800.0000 4400.9751
+  8    0      0    2 2:2:2:0          yes 4600.0000 800.0000 4493.8418
+  9    0      0    3 3:3:3:0          yes 4600.0000 800.0000 4461.3970
+ 10    0      0    4 4:4:4:0          yes 4600.0000 800.0000 4486.4692
+ 11    0      0    5 5:5:5:0          yes 4600.0000 800.0000 1759.2670
+/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor: performance
+/sys/devices/system/cpu/intel_pstate/no_turbo: 0
+gcc: gcc (GCC) 15.2.1 20260123 (Red Hat 15.2.1-7)
+openssl: OpenSSL 3.2.6 30 Sep 2025 (Library: OpenSSL 3.2.6 30 Sep 2025)

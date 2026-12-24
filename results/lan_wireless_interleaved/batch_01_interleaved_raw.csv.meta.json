@@ -1,0 +1,14 @@
+{
+  "batch": 1,
+  "host": "192.168.1.93",
+  "port_inline": 4444,
+  "port_pooled": 4445,
+  "rounds": 200,
+  "warmup": 5,
+  "seed": 20260102,
+  "kdf": "sha256",
+  "client_pool_capacity": 852,
+  "client_logical_cores": 12,
+  "client_virtualized": 0,
+  "arms": ["base", "null", "par", "seqpool", "parpool", "srvpool", "full_par", "full_ada"]
+}

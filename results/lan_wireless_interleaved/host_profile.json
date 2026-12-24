@@ -1,0 +1,14 @@
+{
+  "hostname": "fedora",
+  "sys_vendor": "Dell Inc.",
+  "is_virtualized": false,
+  "logical_cores": 12,
+  "physical_cores": 6,
+  "has_avx2": true,
+  "has_avx512": false,
+  "sync_overhead_ns": 10118,
+  "load_1min": 0.42,
+  "load_per_core": 0.04,
+  "is_congested": false,
+  "boot_timestamp": "2026-12-24T14:15:06+0900"
+}
